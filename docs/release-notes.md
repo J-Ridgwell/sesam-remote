@@ -18,6 +18,10 @@ ist, was auf dem Branch `release` liegt; dorthin bringt es `node scripts/release
 
 ## In Arbeit
 
+### Behoben
+
+- **Vollbild auf dem iPhone:** Die Tab-Leiste am unteren Rand verschwindet und gibt den Platz für den entfernten Desktop frei.
+
 ## 26.12.1 — 2026-12-11
 
 Runde 17: neues Aussehen, Arbeitsbereiche, Serverzustand, Befehle auf mehreren Servern, Shell-Gedächtnis, «Erklären» und Anmeldung mit Passkeys, Sicherheitsschlüsseln und Entra ID.

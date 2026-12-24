@@ -86,7 +86,7 @@ body.phone .session-head { min-height: var(--h-ctl); padding: 0 var(--s-2) var(-
 body.phone .session-id { display: none; }
 body.phone #session-toolbar { justify-content: space-between; }
 body.phone #session-toolbar > .tab-tools { flex: 1; flex-wrap: nowrap; justify-content: space-between; overflow: hidden; }
-body.phone #session-panes { margin: 0 0 var(--s-1); border-radius: 0; }
+body.phone:not(.immersive) #session-panes { margin: 0 0 var(--s-1); border-radius: 0; }
 
 /* Dateien: eine Seite auf einmal, Umschalter oben */
 body.phone .side-switch { margin: var(--s-2) var(--s-3) 0; }
@@ -167,7 +167,8 @@ body.phone .phone-tabs button:active:not(:disabled) { transform: scale(0.94); }
 body.phone #phone-tabs button[aria-current=page] { color: var(--accent); background: var(--fill-strong); }
 body.phone .phone-tabs .seg-icon svg { width: 25px; height: 25px; }
 body.phone .phone-tab-count { position: absolute; top: 4px; left: calc(50% + 6px); min-width: 17px; height: 17px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 600; line-height: 17px; text-align: center; }
-body.phone.kbd-open .phone-tabs, body.phone .fullscreen ~ .phone-tabs { display: none; }
+body.phone.kbd-open .phone-tabs, body.phone.immersive .phone-tabs { display: none; }
+body.phone.immersive #session { --tabbar-space: 0px; }
 body.phone:not(.kbd-open) #session { padding-bottom: var(--tabbar-space); }
 body.phone:not(.kbd-open) .list { padding-bottom: calc(var(--tabbar-space) + var(--s-3)); }
 body.phone:not(.kbd-open) #details { bottom: var(--tabbar-space); padding-bottom: var(--s-5); }
