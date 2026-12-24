@@ -98,6 +98,7 @@ export function desktopTab(ctx: TabCtx): TabHandle {
     cursorCache.set(key, url); // zuletzt benutzt ans Ende (LRU)
     const x = Math.min(cw - 1, Math.round((hx * cw) / w));
     const y = Math.min(ch - 1, Math.round((hy * ch) / h));
+    touch.setCursor({ url, width: cw, height: ch, x, y });
     // shortcut: ohne image-set (sehr alte WebViews) bliebe der Zeiger dpr-mal zu gross; WebView2, WKWebView und WebKitGTK können es.
     canvas.style.cursor = `url(${url}) ${x} ${y}, default`;
     canvas.style.cursor = `image-set(url(${url}) ${dpr}x) ${x} ${y}, default`;
@@ -676,7 +677,9 @@ export function desktopTab(ctx: TabCtx): TabHandle {
         if (!w || !h) {
           // 0×0: unsichtbar; mit hx = 1 der Standardzeiger (RDP).
           lastCursor = null;
-          canvas.style.cursor = hx === 1 ? "default" : "none";
+          const shape = hx === 1 ? "default" : "none";
+          canvas.style.cursor = shape;
+          touch.setCursor(shape);
           break;
         }
         lastCursor = { hx, hy, w, h, px: new Uint8ClampedArray(buf, o + 9, w * h * 4).slice() };

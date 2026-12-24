@@ -6,6 +6,7 @@ import { toolButton, toolSep } from "./tabs";
 import { createKeyboard, isTouch, pressVia, type Key } from "./osk";
 
 type Mode = "touchpad" | "direct";
+type Cursor = "default" | "none" | { url: string; width: number; height: number; x: number; y: number };
 
 const TAP_MS = 300, LONG_MS = 500, SLOP = 8, SPEED = 1.6, WHEEL_STEP = 30, MAX_ZOOM = 6, LUPE = 132, LUPE_ZOOM = 2.5;
 const ARROW = `<svg width="18" height="24" viewBox="0 0 18 24" aria-hidden="true"><path d="M1 1v19l5-5 4 8 3-1.5-4-8h7z" fill="#fff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></svg>`;
@@ -82,20 +83,27 @@ export function desktopTouch(o: {
   lupe.width = lupe.height = LUPE * devicePixelRatio;
   lupe.setAttribute("aria-hidden", "true");
   wrap.append(cursor, lupe);
-  let shape = "";
-  const updateShape = () => {
-    const css = canvas.style.cursor;
-    if (css === shape) return;
-    shape = css;
-    const m = /url\("?(.*?)"?\)\s+(\d+)\s+(\d+)/.exec(css);
-    if (m) {
-      const img = Object.assign(new Image(), { src: m[1], alt: "" });
-      img.style.translate = `-${m[2]}px -${m[3]}px`;
-      cursor.replaceChildren(img);
-    } else cursor.innerHTML = ARROW;
+  // Bild und Hotspot kommen direkt vom Desktop in CSS-Pixeln. WebKit kann den
+  // CSS-Zeiger als image-set() mit einer Auflösungsangabe hinter der URL ausgeben.
+  let shape: Cursor = "default";
+  cursor.innerHTML = ARROW;
+  const img = new Image();
+  img.alt = "";
+  const setCursor = (next: Cursor) => {
+    shape = next;
+    if (typeof next === "string") cursor.innerHTML = ARROW;
+    else {
+      if (!img.parentElement || img.src !== next.url) img.src = next.url;
+      img.width = next.width;
+      img.height = next.height;
+      img.style.translate = `-${next.x}px -${next.y}px`;
+      if (!img.parentElement) cursor.replaceChildren(img);
+    }
+    if (touched) drawOverlay();
   };
-  new MutationObserver(updateShape).observe(canvas, { attributes: true, attributeFilter: ["style"] });
-  updateShape();
+  img.onerror = () => {
+    if (img.parentElement) setCursor("default");
+  };
   let finger = false;
   const drawOverlay = () => {
     const [X, Y] = toClient(cx, cy), r = wrap.getBoundingClientRect();
@@ -103,7 +111,7 @@ export function desktopTouch(o: {
     // Zeiger nur, wenn der Server ihn nicht ausblendet («none» = er steckt im Bild).
     cursor.hidden = !touched || mode !== "touchpad" || shape === "none" || !canvas.width;
     if (!cursor.hidden) {
-      cursor.style.transform = `translate(${left}px, ${top}px) scale(${shape.startsWith("url") ? canvas.getBoundingClientRect().width / canvas.width : 1})`;
+      cursor.style.transform = `translate(${left}px, ${top}px) scale(${typeof shape === "string" ? 1 : s})`;
       cursor.classList.toggle("pressed", buttons !== 0);
     }
     lupe.hidden = !(lupeOn && finger && canvas.width);
@@ -300,6 +308,7 @@ export function desktopTouch(o: {
   return {
     /** Nur auf Geräten mit Touch, sonst leer. */
     buttons: isTouch() ? [modeBtn, lupeBtn, kb.button, toolSep()] : [],
+    setCursor,
     pickMode,
     /** Bildschirmtastatur ein/aus (für die Vollbild-Leiste). */
     keyboard: () => kb.button.click(),
