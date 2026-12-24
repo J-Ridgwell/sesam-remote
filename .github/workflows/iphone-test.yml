@@ -1,0 +1,80 @@
+name: Build Sesam Test for iPhone
+
+on:
+  push:
+    branches: ["test/iphone-sesam-2117feb"]
+    paths: [".github/workflows/iphone-test.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'J-Ridgwell/sesam-remote'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Prepare device build
+        run: |
+          xcodebuild -version
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          npm ci --no-audit --no-fund
+      - name: Give the test app a separate identity
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, plistlib
+          root = pathlib.Path("src-tauri")
+          config = root / "tauri.conf.json"
+          data = json.loads(config.read_text())
+          data["identifier"] = "io.github.jridgwell.sesamtest"
+          data["productName"] = "Sesam Test"
+          data["plugins"]["deep-link"]["mobile"] = []
+          config.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+          info = root / "gen/apple/sesam-remote_iOS/Info.plist"
+          plist = plistlib.loads(info.read_bytes())
+          plist["CFBundleDisplayName"] = "Sesam Test"
+          plist.pop("CFBundleURLTypes", None)
+          info.write_bytes(plistlib.dumps(plist))
+          PY
+      - name: Build unsigned device IPA
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+          CARGO_PROFILE_RELEASE_STRIP: debuginfo
+        run: npm run tauri -- ios build --ci --no-sign --target aarch64
+      - name: Verify app identity and architecture
+        run: |
+          python3 - <<'PY'
+          import pathlib, plistlib, shutil, subprocess, tempfile, zipfile
+          ipa, = pathlib.Path("src-tauri/gen/apple/build").rglob("*.ipa")
+          with zipfile.ZipFile(ipa) as z, tempfile.TemporaryDirectory() as tmp:
+              info, = [n for n in z.namelist() if n.startswith("Payload/") and n.count("/") == 2 and n.endswith(".app/Info.plist")]
+              app = plistlib.loads(z.read(info))
+              assert app["CFBundleIdentifier"] == "io.github.jridgwell.sesamtest"
+              assert app["CFBundleDisplayName"] == "Sesam Test"
+              assert 1 in app["UIDeviceFamily"]
+              assert "iPhoneOS" in app["CFBundleSupportedPlatforms"]
+              assert not any("sesam" in item["CFBundleURLSchemes"] for item in app.get("CFBundleURLTypes", []))
+              binary = info.rsplit("/",1)[0] + "/" + app["CFBundleExecutable"]
+              executable = z.extract(binary, tmp)
+              subprocess.run(["lipo", executable, "-verify_arch", "arm64"], check=True)
+              print(app["CFBundleDisplayName"], app["CFBundleIdentifier"], app["CFBundleShortVersionString"])
+          shutil.copyfile(ipa, "Sesam-Test.ipa")
+          PY
+          shasum -a 256 Sesam-Test.ipa | tee SHA256.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Sesam-iPhone-unsigned
+          path: |
+            Sesam-Test.ipa
+            SHA256.txt
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
