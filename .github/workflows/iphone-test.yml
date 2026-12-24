@@ -30,7 +30,7 @@ jobs:
       - name: Give the test app a separate identity
         run: |
           python3 - <<'PY'
-          import json, pathlib, plistlib
+          import json, pathlib, plistlib, subprocess
           root = pathlib.Path("src-tauri")
           config = root / "tauri.conf.json"
           data = json.loads(config.read_text())
@@ -43,9 +43,20 @@ jobs:
           plist["CFBundleDisplayName"] = "Sesam Test"
           plist.pop("CFBundleURLTypes", None)
           info.write_bytes(plistlib.dumps(plist))
+          # The Rust H.264 decoder needs Apple's video frameworks at the final Xcode link.
+          pbx = root / "gen/apple/sesam-remote.xcodeproj/project.pbxproj"
+          project = pbx.read_text()
+          marker = 'INFOPLIST_FILE = "sesam-remote_iOS/Info.plist";'
+          assert project.count(marker) == 2 and 'OTHER_LDFLAGS =' not in project
+          flags = 'OTHER_LDFLAGS = "$(inherited) -framework VideoToolbox -framework CoreMedia -framework CoreVideo";'
+          pbx.write_text(project.replace(marker, marker + "\n\t\t\t\t" + flags))
+          subprocess.run(["plutil", "-lint", str(pbx)], check=True)
           PY
       - name: Build unsigned device IPA
         env:
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
           CARGO_PROFILE_RELEASE_DEBUG: "0"
           CARGO_PROFILE_RELEASE_STRIP: debuginfo
         run: npm run tauri -- ios build --ci --no-sign --target aarch64
