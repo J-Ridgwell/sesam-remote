@@ -1,0 +1,149 @@
+name: Sesam Test to TestFlight
+
+on:
+  push:
+    branches: [testflight]
+
+permissions: {}
+
+# Finish a release once it starts. A newer push supersedes an older queued push.
+concurrency:
+  group: sesam-testflight
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: >-
+      github.repository_id == '1510693410' &&
+      github.actor_id == '34256164' &&
+      github.triggering_actor == 'J-Ridgwell' &&
+      github.ref == 'refs/heads/testflight' &&
+      !github.event.deleted
+    permissions:
+      contents: read
+    outputs:
+      checksum: ${{ steps.collect.outputs.checksum }}
+    runs-on: macos-26-intel
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Prepare device build
+        run: |
+          xcodebuild -version
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          npm ci --no-audit --no-fund
+      - name: Give the test app a separate identity
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, plistlib, subprocess
+          root = pathlib.Path("src-tauri")
+          config = root / "tauri.conf.json"
+          data = json.loads(config.read_text())
+          data["identifier"] = "io.github.jridgwell.sesamtest"
+          data["productName"] = "Sesam Test"
+          data["plugins"]["deep-link"]["mobile"] = []
+          config.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+          info = root / "gen/apple/sesam-remote_iOS/Info.plist"
+          plist = plistlib.loads(info.read_bytes())
+          plist["CFBundleDisplayName"] = "Sesam Test"
+          plist.pop("CFBundleURLTypes", None)
+          info.write_bytes(plistlib.dumps(plist))
+          # The Rust H.264 decoder needs Apple's video frameworks at the final Xcode link.
+          pbx = root / "gen/apple/sesam-remote.xcodeproj/project.pbxproj"
+          project = pbx.read_text()
+          marker = 'INFOPLIST_FILE = "sesam-remote_iOS/Info.plist";'
+          assert project.count(marker) == 2 and 'OTHER_LDFLAGS =' not in project
+          flags = 'OTHER_LDFLAGS = "$(inherited) -framework VideoToolbox -framework CoreMedia -framework CoreVideo";'
+          pbx.write_text(project.replace(marker, marker + "\n\t\t\t\t" + flags))
+          subprocess.run(["plutil", "-lint", str(pbx)], check=True)
+          PY
+      - name: Build unsigned device IPA
+        env:
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+          CARGO_PROFILE_RELEASE_STRIP: debuginfo
+        run: npm run tauri -- ios build --ci --no-sign --target aarch64
+      - name: Collect one unsigned IPA
+        id: collect
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, pathlib, shutil
+          ipa, = pathlib.Path("src-tauri/gen/apple/build").rglob("*.ipa")
+          result = pathlib.Path(os.environ["RUNNER_TEMP"]) / "Sesam-Test.ipa"
+          shutil.copyfile(ipa, result)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("checksum=" + hashlib.sha256(result.read_bytes()).hexdigest(), file=output)
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Sesam-iPhone-unsigned
+          path: ${{ runner.temp }}/Sesam-Test.ipa
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: sesam-testflight
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Verify owner, branch restrictions and same-run artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IPA_SHA256: ${{ needs.build.outputs.checksum }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          gh api "$api/collaborators" | jq -e 'length == 1 and .[0].id == 34256164' >/dev/null
+          gh api "$api/rules/branches/testflight" | jq -e 'any(.[]; .type == "update" and .ruleset_id == 30462839)' >/dev/null
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name Sesam-iPhone-unsigned --dir "$RUNNER_TEMP/ipa"
+          test -f "$RUNNER_TEMP/ipa/Sesam-Test.ipa"
+          test ! -L "$RUNNER_TEMP/ipa/Sesam-Test.ipa"
+          install -m 600 "$RUNNER_TEMP/ipa/Sesam-Test.ipa" Sesam-Test.ipa
+          test "$(sha256sum Sesam-Test.ipa | cut -d' ' -f1)" = "$IPA_SHA256"
+          # Fetch only the two release scripts from the immutable, owner-pushed commit.
+          for script in sign.py publish.py; do
+            gh api -H "Accept: application/vnd.github.raw+json" "$api/contents/.github/testflight/$script?ref=$GITHUB_SHA" > "$script"
+          done
+      - name: Verify release tools
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/release-tools"
+          cd "$RUNNER_TEMP/release-tools"
+          curl --proto '=https' -fsSL --retry 3 https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz -o codesign.tar.gz
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  codesign.tar.gz" | sha256sum -c -
+          tar -xzf codesign.tar.gz --strip-components=1 apple-codesign-0.29.0-x86_64-unknown-linux-musl/rcodesign
+          curl --proto '=https' -fsSL --retry 3 https://github.com/rorkai/App-Store-Connect-CLI/releases/download/7.22.0/asc_7.22.0_linux_amd64 -o asc
+          echo "10b016c12914a7647cd6f77bbb203355ce067e2f66bab6ff4a76bf344fded88f  asc" | sha256sum -c -
+          chmod 755 asc rcodesign
+          echo "$RUNNER_TEMP/release-tools" >> "$GITHUB_PATH"
+      - name: Sign the verified device app
+        env:
+          IPA_SHA256: ${{ needs.build.outputs.checksum }}
+          P12_B64: ${{ secrets.TF_P12_B64 }}
+          P12_PASSWORD: ${{ secrets.TF_P12_PASSWORD }}
+          PROFILE_B64: ${{ secrets.TF_PROFILE_B64 }}
+          TEAM_ID: ${{ secrets.TF_TEAM_ID }}
+        run: python3 -I sign.py
+      - name: Upload and verify internal testing
+        env:
+          API_KEY_B64: ${{ secrets.TF_API_KEY_B64 }}
+          ASC_KEY_ID: ${{ secrets.TF_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.TF_ISSUER_ID }}
+          ASC_APP_ID: ${{ secrets.TF_APP_ID }}
+          TF_GROUP_ID: ${{ secrets.TF_GROUP_ID }}
+          TF_TESTER_ID: ${{ secrets.TF_TESTER_ID }}
+        run: python3 -I publish.py
