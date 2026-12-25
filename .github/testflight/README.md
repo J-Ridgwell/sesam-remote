@@ -22,6 +22,19 @@ project dependencies. Both tools have pinned SHA-256 digests. Never print
 credentials, upload a key as an artifact, enable shell tracing or add a
 pull request trigger to this release job.
 
+## Rust dependency cache
+
+The Mac job caches Cargo downloads and compiled dependencies under
+`src-tauri/target` for the iPhone build. Sesam itself is rebuilt on every
+push, including frontend-only changes. The cache key tracks the Rust
+toolchain, runner platform, release settings, Cargo manifests and lockfile,
+and the Xcode build. Cargo can reuse matching crates after a lockfile change.
+The first build after an eviction or toolchain change may take the full time.
+
+Check the run summary for an exact cache hit. To force a clean build, delete
+the matching entry in Actions → Caches. The signing job never restores or
+saves this cache.
+
 ## Access and maintenance
 
 - Keep the owner-only branch rule and branch-only deployment policy in

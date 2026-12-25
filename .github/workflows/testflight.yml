@@ -25,6 +25,12 @@ jobs:
       checksum: ${{ steps.collect.outputs.checksum }}
     runs-on: macos-26-intel
     timeout-minutes: 55
+    env:
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: debuginfo
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,12 +39,22 @@ jobs:
         with:
           node-version: 24
       - name: Prepare device build
+        id: toolchain
         run: |
           xcodebuild -version
+          echo "xcode=$(xcodebuild -version | awk '/^Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
           rustup update stable --no-self-update
           rustup default stable
           rustup target add aarch64-apple-ios
           npm ci --no-audit --no-fund
+      - name: Cache Rust dependencies for iPhone
+        id: rust_cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          key: testflight-aarch64-apple-ios-${{ steps.toolchain.outputs.xcode }}
+          cache-bin: false
+          cache-workspace-crates: false
       - name: Give the test app a separate identity
         run: |
           python3 - <<'PY'
@@ -65,13 +81,9 @@ jobs:
           subprocess.run(["plutil", "-lint", str(pbx)], check=True)
           PY
       - name: Build unsigned device IPA
-        env:
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
-          CARGO_PROFILE_RELEASE_DEBUG: "0"
-          CARGO_PROFILE_RELEASE_STRIP: debuginfo
-        run: npm run tauri -- ios build --ci --no-sign --target aarch64
+        run: |
+          echo "Rust dependencies (exact cache hit): ${{ steps.rust_cache.outputs.cache-hit || 'false' }}" >> "$GITHUB_STEP_SUMMARY"
+          npm run tauri -- ios build --ci --no-sign --target aarch64
       - name: Collect one unsigned IPA
         id: collect
         run: |
