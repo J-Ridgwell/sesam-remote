@@ -22,6 +22,7 @@ ist, was auf dem Branch `release` liegt; dorthin bringt es `node scripts/release
 
 - **Vollbild auf dem iPhone:** Die Tab-Leiste am unteren Rand verschwindet und gibt den Platz für den entfernten Desktop frei.
 - **Touchpad:** Auf dem iPhone konnte anstelle des Mauszeigers ein blaues Fragezeichen erscheinen.
+- **Touchpad:** Beim Bewegen des Zeigers auf dem iPhone bleiben keine Zeigerspuren mehr auf dem entfernten Desktop zurück.
 
 ## 26.12.1 — 2026-12-11
 

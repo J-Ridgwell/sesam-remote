@@ -1,7 +1,8 @@
 /* Touch-Bedienung und Bildschirmtastatur (touch.ts, osk.ts) */
 .desktop.touch { position: relative; touch-action: none; }
 .desktop.touch canvas { touch-action: none; transform-origin: 0 0; }
-.touch-cursor { position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; transform-origin: 0 0; filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.5)); }
+/* WebKit lässt beim Verschieben mit drop-shadow alte Zeiger stehen (Bug 336444). */
+.touch-cursor { position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; transform-origin: 0 0; will-change: transform; }
 .touch-cursor img, .touch-cursor svg { display: block; }
 .touch-cursor.pressed::after { content: ""; position: absolute; left: -10px; top: -10px; width: 20px; height: 20px; border: 2px solid var(--accent); border-radius: 50%; }
 .touch-lupe { position: absolute; left: 0; top: 0; z-index: 3; width: 132px; height: 132px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 4px 16px rgb(0 0 0 / 0.5); pointer-events: none; }
