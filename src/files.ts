@@ -3,7 +3,7 @@ import { locale, tr } from "./i18n";
 import { askConflict, type Choice } from "./conflict";
 import { showPreview } from "./preview";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { api, CERT_CHANGED, CERT_UNKNOWN, filesProtocol, ftpLabel, HOSTKEY_UNKNOWN, type Entry, type Progress } from "./api";
+import { api, CERT_CHANGED, CERT_UNKNOWN, filesProtocol, ftpLabel, HOSTKEY_UNKNOWN, type Entry } from "./api";
 import { ask, askHostKey, askPassword, askText, choose, tell } from "./ui";
 import { compareDirs, type Mark } from "./compare";
 import { openMenu, type MenuItem } from "./menu";
@@ -15,9 +15,12 @@ import { localNetworkText } from "./ubuntu";
 
 import { askPerms } from "./files/perms";
 import { editText } from "./files/editor";
+import { remoteFile, trackTransfers } from "./files/transfers";
 import { el, fileKind, formatDate, formatSize, permText, type Pane, type Side, type SortKey } from "./files/format";
 
 export { formatSize };
+
+const EDIT_LIMIT = 1_000_000;
 
 /** Dateien (SFTP) als Tab. */
 
@@ -152,6 +155,7 @@ const openPlaces = () =>
   host.append(bar, ...(sideSwitch ? [sideSwitch] : []), grid, transfers);
 
   let sid: string | null = null;
+  let generation = 0;
   let scp = false;
   const join = (p: Pane, name: string) => {
     const dir = p.listing!.path;
@@ -361,8 +365,10 @@ const openPlaces = () =>
 
   /** Ordner laden; `nav` führt den Verlauf (go = neuer Schritt, back/fwd = im Verlauf). */
   async function load(p: Pane, path: string, nav: "go" | "back" | "fwd" | null = null) {
+    const current = generation;
     try {
       const l = p.side === "local" ? await api.localList(path) : await api.sftpList(sid!, path);
+      if (current !== generation) return;
       const cur = p.listing?.path;
       if (nav === "go" && cur != null && cur !== l.path) {
         p.back.push(cur);
@@ -379,6 +385,7 @@ const openPlaces = () =>
       if (comparing) renderAll();
       else render(p);
     } catch (e) {
+      if (current !== generation) return;
       status.textContent = String(e);
       // SSH-Verbindung weg (Schlaf, Netzwechsel): Tab bietet «Neu verbinden» an.
       if (p.side === "remote" && /closed|geschlossen|reset|broken pipe|eof|timeout|timed out|not connected|getrennt|beendet/i.test(String(e))) ctx.setState("closed");
@@ -991,7 +998,8 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
 
   // ---------- Übertragungen ----------
   const other = (p: Pane) => (p.side === "local" ? panes.remote : panes.local);
-  const running = new Set<string>();
+  const running = trackTransfers(api.transferCancel);
+  let preparing = 0;
 
   async function transfer(from: Pane, names: string[]) {
     const to = other(from);
@@ -1138,20 +1146,30 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
   }
 
   function start(upload: boolean, src: string, destDir: string, name: string, replace: boolean | "force" = false, then?: () => void, backup = true) {
+    const session = sid;
+    if (!session) return;
     // Ersetzen auf dem Server: die alte Fassung zuerst in den Papierkorb, dann normal hochladen («force» = ohne).
-    if (upload && replace === true && !ftp && sid) {
+    if (upload && replace === true && !ftp) {
       const target = `${destDir.replace(/\/$/, "")}/${name}`;
-      const go = () => start(true, src, destDir, name, "force", then);
+      const go = () => {
+        if (sid === session) start(true, src, destDir, name, "force", then);
+      };
+      preparing++;
       void (async () => {
-        if (await tooBig(target)) return void ((await backupOld(target, name, false)) && go());
+        const large = await tooBig(target);
+        if (sid !== session) return;
+        if (large) return void ((await backupOld(target, name, false)) && go());
         try {
-          undoRow(`↺ ${name} (ersetzt)`, await api.sftpTrash(sid!, target), target);
+          const trashed = await api.sftpTrash(session, target);
+          if (sid !== session) return;
+          undoRow(`↺ ${name} (ersetzt)`, trashed, target);
           go();
         } catch (e) {
+          if (sid !== session) return;
           // Kein Recht, die alte Fassung wegzuschieben: mit sudo kopieren.
           if (DENIED.test(String(e)) ? await backupOld(target, name, false) : await ask("Alte Fassung nicht gesichert", `${e}\n\n«${name}» trotzdem ersetzen, ohne Rückgängig?`, "Ersetzen")) go();
         }
-      })();
+      })().finally(() => preparing--);
       return;
     }
     const row = el("div", "transfer");
@@ -1159,7 +1177,6 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
     active++;
     batch.n++;
     batch[upload ? "up" : "down"]++;
-    let settledOnce = false;
     const label = el("span", "transfer-name", `${upload ? "↑" : "↓"} ${name} → ${upload ? c.name : localName}${replace ? " (ersetzt)" : ""}`);
     const bar = el("progress");
     bar.max = 1;
@@ -1173,6 +1190,7 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
     pause.type = "button";
     let paused = false;
     pause.onclick = () => {
+      const tid = transfer.id;
       if (!tid) return;
       paused = !paused;
       api.transferPause(tid, paused).catch(() => {});
@@ -1184,15 +1202,11 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
     btns.append(pause, cancel);
     row.append(label, bar, state, btns);
     transferList.prepend(row);
-    let tid: string | null = null;
     let [lastAt, lastDone, speed] = [0, 0, 0];
     const finish = (text: string, ok = false) => {
       state.textContent = text;
       cancel.hidden = true;
       pause.hidden = true;
-      if (tid) running.delete(tid);
-      if (settledOnce) return;
-      settledOnce = true;
       row.classList.toggle("ok", ok);
       if (!ok) {
         batch.fail++;
@@ -1204,12 +1218,9 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
       }
       settled();
     };
-    cancel.onclick = () => {
-      if (tid) api.transferCancel(tid);
-      finish("Abgebrochen");
-    };
-    api
-      .transferStart(sid!, upload, src, destDir, (p: Progress) => {
+    const transfer = running.start(
+      (progress) => api.transferStart(session, upload, src, destDir, progress, !!replace, backup),
+      (p) => {
         if (p.state === "running") {
           if (paused) return;
           bar.value = p.total ? p.done / p.total : 0;
@@ -1240,12 +1251,10 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
             row.append(again);
           }
         }
-      }, !!replace, backup)
-      .then((id) => {
-        tid = id;
-        running.add(id);
-      })
-      .catch((e) => finish(`Fehler: ${e}`));
+      },
+      () => finish("Abgebrochen"),
+    );
+    cancel.onclick = transfer.cancel;
   }
 
   // ---------- Übertragungsliste: Zusammenfassung, wenn alles fertig ist ----------
@@ -1276,10 +1285,20 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
   /** Datei vom Server in einen lokalen Ordner holen (ersetzt dort), ohne Zeile in der Liste. */
   const fetchRemote = (src: string, dir: string) =>
     new Promise<string>((ok, fail) => {
-      api.transferStart(sid!, false, src, dir, (pr: Progress) => (pr.state === "done" ? ok(pjoin(panes.local.sep, dir, src.split("/").pop()!)) : pr.state === "failed" && fail(pr.error)), true).catch(fail);
+      const session = sid;
+      if (!session) return fail("Abgebrochen");
+      running.start(
+        (progress) => api.transferStart(session, false, src, dir, progress, true),
+        (pr) => {
+          if (pr.state === "done") ok(pr.target);
+          else if (pr.state === "failed") fail(pr.error);
+        },
+        () => fail("Abgebrochen"),
+      );
     });
 
   async function preview(p: Pane) {
+    const current = generation;
     const name = p.cursor ?? [...p.selected][0];
     const e = name == null ? null : (p.deep ?? p.listing?.entries ?? []).find((x) => x.name === name);
     if (!e || e.dir) return;
@@ -1291,10 +1310,13 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
         if (e.size > 50_000_000) return void (status.textContent = "Für die Vorschau zu gross (über 50 MB). Bitte herunterladen.");
         status.textContent = `Lade «${e.name}» für die Vorschau …`;
         path = await fetchRemote(path, await api.localTemp("vorschau"));
+        if (current !== generation) return;
         status.textContent = "";
       }
-      showPreview(e.name.split("/").pop() ?? e.name, await api.localRead(path, MAX), e.size, e.size > MAX);
+      const bytes = await api.localRead(path, MAX);
+      if (current === generation) showPreview(e.name.split("/").pop() ?? e.name, bytes, e.size, e.size > MAX);
     } catch (err) {
+      if (current !== generation) return;
       status.textContent = `Keine Vorschau: ${err}`;
     }
   }
@@ -1305,17 +1327,20 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
   async function editRemote(e: Entry) {
     const rp = panes.remote;
     if (!sid || !rp.listing) return;
-    const remoteDir = rp.listing.path;
+    const current = generation;
     const remote = join(rp, e.name);
+    const { remoteDir, name } = remoteFile(remote);
     if (watchers.has(remote)) return void (status.textContent = `«${e.name}» ist schon zum Bearbeiten offen.`);
     try {
       status.textContent = `Öffne «${e.name}» …`;
       const dir = await api.localTemp(`bearbeiten-${Date.now().toString(36)}`);
       const local = await fetchRemote(remote, dir);
-      const mtime = async () => (await api.localList(dir)).entries.find((x) => x.name === e.name)?.modified ?? 0;
+      const mtime = async () => (await api.localList(dir)).entries.find((x) => x.name === name)?.modified ?? 0;
       let base = await mtime();
       let remoteMod = e.modified;
+      if (current !== generation) return;
       await api.localOpen(local);
+      if (current !== generation) return;
       status.textContent = "";
       const row = el("div", "transfer");
       const st = el("span", "transfer-state", "Sichern lädt hoch");
@@ -1329,16 +1354,17 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
         busy = true;
         try {
           const m = await mtime();
-          if (!m || m === base) return;
+          if (!m || m === base || watchers.get(remote) !== t || !sid) return;
           base = m;
-          const now = (await api.sftpList(sid, remoteDir)).entries.find((x) => x.name === e.name);
+          const now = (await api.sftpList(sid, remoteDir)).entries.find((x) => x.name === name);
+          if (watchers.get(remote) !== t || !sid) return;
           if (now && now.modified !== remoteMod && !(await ask(`«${e.name}» hat sich auf dem Server geändert`, "Seit dem Öffnen hat jemand die Datei auf dem Server geändert. Deine Fassung trotzdem hochladen? Die andere kommt in den Papierkorb.", "Hochladen"))) return;
           const done = async () => {
-            remoteMod = (await api.sftpList(sid!, remoteDir)).entries.find((x) => x.name === e.name)?.modified ?? remoteMod;
+            remoteMod = (await api.sftpList(sid!, remoteDir)).entries.find((x) => x.name === name)?.modified ?? remoteMod;
             st.textContent = `Hochgeladen um ${new Date().toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
             if (rp.listing?.path === remoteDir) load(rp, remoteDir);
           };
-          start(true, local, remoteDir, e.name, true, done);
+          if (watchers.get(remote) === t) start(true, local, remoteDir, name, true, done);
         } catch (err) {
           st.textContent = `Fehler: ${err}`;
         } finally {
@@ -1348,6 +1374,7 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
       watchers.set(remote, t);
       stop.onclick = () => (clearInterval(t), watchers.delete(remote), row.remove());
     } catch (err) {
+      if (current !== generation) return;
       status.textContent = "";
       tell("Nicht geöffnet", String(err));
     }
@@ -1358,14 +1385,19 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
   async function editInline(e: Entry) {
     const rp = panes.remote;
     if (!sid || !rp.listing) return;
-    if (e.size > 1_000_000) return tell("Zu gross für den Editor", "Der eingebaute Editor ist für Konfigurationsdateien bis 1 MB gedacht.");
-    const remoteDir = rp.listing.path;
+    const tooLarge = () => tell("Zu gross für den Editor", "Der eingebaute Editor ist für Konfigurationsdateien bis 1 MB gedacht.");
+    if (e.size > EDIT_LIMIT) return tooLarge();
+    const current = generation;
     const remote = join(rp, e.name);
+    const { remoteDir, name } = remoteFile(remote);
     try {
       status.textContent = `Öffne «${e.name}» …`;
       const local = await fetchRemote(remote, await api.localTemp(`editor-${Date.now().toString(36)}`));
-      const bytes = await api.localRead(local, 1_000_001);
+      const bytes = await api.localRead(local, EDIT_LIMIT + 1);
+      if (current !== generation) return;
       status.textContent = "";
+      // Die Datei kann seit der Auflistung gewachsen sein. Nie einen Ausschnitt zurückschreiben.
+      if (bytes.byteLength > EDIT_LIMIT) return tooLarge();
       let text: string;
       try {
         text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -1374,12 +1406,14 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
       }
       const opened = e.modified;
       await editText(remote, text, async (next) => {
-        const now = (await api.sftpList(sid!, remoteDir)).entries.find((x) => x.name === e.name);
+        const now = (await api.sftpList(sid!, remoteDir)).entries.find((x) => x.name === name);
         if (now && now.modified !== opened && !(await ask(`«${e.name}» hat sich auf dem Server geändert`, "Seit dem Öffnen hat jemand die Datei auf dem Server geändert. Deine Fassung trotzdem hochladen? Die andere kommt in den Papierkorb.", "Hochladen"))) throw "abgebrochen";
         await api.saveBytes(local, new TextEncoder().encode(next));
-        start(true, local, remoteDir, e.name, true, () => rp.listing?.path === remoteDir && void load(rp, remoteDir));
+        if (current !== generation) throw "Abgebrochen";
+        start(true, local, remoteDir, name, true, () => rp.listing?.path === remoteDir && void load(rp, remoteDir));
       });
     } catch (err) {
+      if (current !== generation) return;
       status.textContent = "";
       tell("Nicht geöffnet", String(err));
     }
@@ -1575,7 +1609,7 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
       );
       if (remote) items.push({ value: "chmod", label: ftp ? "Rechte ändern …" : "Berechtigungen …", icon: ICON.permissions, disabled: !one || scp });
       if (!e.dir) items.push({ value: "preview", label: "Vorschau", icon: ICON.eye, shortcut: "Leertaste", disabled: !one });
-      if (!e.dir && remote) items.push({ value: "editor", label: "In Sesam bearbeiten", icon: ICON.rename, disabled: !one || !sid || e.size > 1_000_000 });
+      if (!e.dir && remote) items.push({ value: "editor", label: "In Sesam bearbeiten", icon: ICON.rename, disabled: !one || !sid || e.size > EDIT_LIMIT });
       if (!e.dir && remote && !isMobile) items.push({ value: "edit", label: "Bearbeiten (Standardprogramm)", icon: ICON.rename, disabled: !one || !sid });
       if (e.dir) items.push({ value: "size", label: "Grösse berechnen", icon: ICON.folder });
       items.push({ value: "copy", label: "Pfad kopieren", icon: ICON.copy });
@@ -1810,9 +1844,10 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
     removeEventListener("sesam:shell-cwd", onShellCwd);
     removeEventListener("sesam:phone", onPhone);
     unlistenDrop.then((u) => u());
-    for (const t of running) api.transferCancel(t);
-    running.clear();
+    generation++;
+    running.cancelAll();
     for (const t of watchers.values()) clearInterval(t);
+    watchers.clear();
     for (const o of observers.splice(0)) o.disconnect();
     if (sid) api.sftpClose(sid);
     sid = null;
@@ -1824,19 +1859,28 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
     for (const b of panes.remote.root.querySelectorAll<HTMLButtonElement>("button.act:not(.act-more)")) b.disabled = !on || (scp && !b.classList.contains("act-mkdir"));
   };
   const connect = async () => {
+  const current = ++generation;
   remoteActs(false);
-  if (isMobile) {
-    localRoot = await api.localHome().catch(() => "");
-    void openPlaces();
+  const at = ctx.extra?.attach;
+  const st = at?.state as { scp: boolean; remote: string; local: string } | undefined;
+  if (isMobile || (!panes.local.listing && !st?.local)) {
+    const home = await api.localHome().catch(() => "");
+    if (current !== generation) return;
+    if (isMobile) {
+      localRoot = home;
+      void openPlaces();
+    }
+    if (home && !panes.local.listing && !st?.local) load(panes.local, home);
   }
-  if (!panes.local.listing) load(panes.local, await api.localHome());
   let trust: string | null = null;
   let remember = true;
   for (;;) {
     try {
-      const at = ctx.extra?.attach;
-      const st = at?.state as { scp: boolean; remote: string; local: string } | undefined;
       const opened = at ? { sid: at.sid, scp: !!st?.scp } : await api.sftpOpen(c.id, trust, remember);
+      if (current !== generation) {
+        if (!at) void api.sftpClose(opened.sid).catch(() => {});
+        return;
+      }
       if (at) {
         handoffDone(at.token);
         if (st?.local) load(panes.local, st.local);
@@ -1853,6 +1897,7 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
       if (!opened.scp) void api.sftpTrashCleanup(opened.sid, trashDays()).catch(() => {}); // alte Einträge im Papierkorb
       await load(panes.remote, st?.remote ?? panes.remote.listing?.path ?? "");
     } catch (e) {
+      if (current !== generation) return;
       const msg = String(e);
       const changed = msg.startsWith(CERT_CHANGED);
       if (trust === null && (changed || msg.startsWith(CERT_UNKNOWN))) {
@@ -1867,6 +1912,7 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
           changed ? "Neuem Zertifikat vertrauen" : "Vertrauen und verbinden",
           "Nur dieses Mal verbinden",
         );
+        if (current !== generation) return;
         if (choice) {
           trust = fp;
           remember = choice === "ok";
@@ -1875,6 +1921,7 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
         status.textContent = "Verbindung abgebrochen: Zertifikat nicht bestätigt.";
       } else if (trust === null && msg.startsWith(HOSTKEY_UNKNOWN)) {
         trust = await askHostKey(c.address, msg);
+        if (current !== generation) return;
         if (trust) continue;
         status.textContent = "Verbindung abgebrochen: Server nicht bestätigt.";
       } else status.textContent = localNetworkText(msg, c.address) ?? `Keine Verbindung: ${msg}`;
@@ -1898,6 +1945,9 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
       sid = null; // SFTP-Sitzung läuft im anderen Fenster weiter
       close();
     },
-    busy: () => (running.size ? `${running.size} Übertragung(en) laufen noch und werden abgebrochen.` : null),
+    busy: () => {
+      const count = running.size + preparing;
+      return count ? `${count} Übertragung(en) laufen noch und werden abgebrochen.` : null;
+    },
   };
 }
