@@ -2,85 +2,92 @@ import { HOSTKEY_UNKNOWN } from "./api";
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-/** Rückfrage mit drittem Knopf und Festbreiten-Detail; Ergebnis "ok", "alt" oder null. */
-export function choose(title: string, text: string, detail: string, ok: string, alt: string, cancel = "Abbrechen"): Promise<"ok" | "alt" | null> {
-  const d = byId("ask-detail");
-  const a = byId("ask-alt");
-  d.hidden = false;
-  d.textContent = detail;
-  a.hidden = false;
-  a.textContent = alt;
-  const dlg = byId<HTMLDialogElement>("ask");
-  const done = ask(title, text, ok, cancel).then(() => (dlg.returnValue === "ok" ? "ok" : dlg.returnValue === "alt" ? "alt" : null));
-  return done.finally(() => {
-    d.hidden = true;
-    a.hidden = true;
+// Ein gemeinsamer Dialog für alle Tabs. Erst wenn das Ergebnis erfasst und
+// aufgeräumt ist, darf die nächste Verbindung ihre eigene Frage stellen.
+interface Options {
+  alt?: string;
+  detail?: string;
+  check?: string;
+  input?: "text" | "password";
+  value?: string;
+  signal?: AbortSignal;
+}
+type Answer = { v: "ok" | "alt" | null; all: boolean; value: string };
+let dialogs = Promise.resolve();
+
+function question(title: string, text: string, ok: string, cancel: string | null, opts: Options = {}) {
+  const result = dialogs.then(async (): Promise<Answer> => {
+    if (opts.signal?.aborted) return { v: null, all: false, value: "" };
+    const dlg = byId<HTMLDialogElement>("ask");
+    byId("ask-title").textContent = title;
+    byId("ask-text").textContent = text;
+    byId("ask-ok").textContent = ok;
+    byId("ask-ok").classList.toggle("danger", /löschen|entfernen|ersetzen/i.test(ok));
+    byId("ask-cancel").hidden = cancel === null;
+    byId("ask-cancel").textContent = cancel ?? "";
+    byId("ask-detail").hidden = opts.detail === undefined;
+    byId("ask-detail").textContent = opts.detail ?? "";
+    byId("ask-alt").hidden = opts.alt === undefined;
+    byId("ask-alt").textContent = opts.alt ?? "";
+    const box = byId("ask-check");
+    const check = box.querySelector("input")!;
+    box.hidden = opts.check === undefined;
+    check.checked = false;
+    box.querySelector("span")!.textContent = opts.check ?? "";
+    const input = byId<HTMLInputElement>("ask-input");
+    input.hidden = !opts.input;
+    input.type = opts.input ?? "text";
+    input.value = opts.value ?? "";
+    input.onkeydown = (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        dlg.close("ok");
+      }
+    };
+    const dismiss = () => dlg.close("cancel");
+    try {
+      dlg.returnValue = "";
+      dlg.showModal();
+      opts.signal?.addEventListener("abort", dismiss, { once: true });
+      if (opts.input) input.focus();
+      await new Promise<void>(done => dlg.addEventListener("close", () => done(), { once: true }));
+      const v = dlg.returnValue;
+      return { v: v === "ok" || v === "alt" ? v : null, all: check.checked, value: v === "ok" ? input.value : "" };
+    } finally {
+      opts.signal?.removeEventListener("abort", dismiss);
+      input.value = "";
+      input.type = "text";
+      input.onkeydown = null;
+      input.hidden = true;
+    }
   });
+  dialogs = result.then(() => {}, () => {});
+  return result;
 }
 
-/** Wie `choose`, mit Kästchen (z. B. «Für alle übernehmen»); `all` = angekreuzt. */
+export async function choose(title: string, text: string, detail: string, ok: string, alt: string, cancel = "Abbrechen") {
+  return (await question(title, text, ok, cancel, { alt, detail })).v;
+}
+
 export async function chooseAll(title: string, text: string, detail: string, ok: string, alt: string, cancel: string, check: string) {
-  const box = byId("ask-check");
-  const input = box.querySelector("input")!;
-  box.hidden = false;
-  input.checked = false;
-  box.querySelector("span")!.textContent = check;
-  const v = await choose(title, text, detail, ok, alt, cancel);
-  box.hidden = true;
-  return { v, all: input.checked };
+  const { v, all } = await question(title, text, ok, cancel, { alt, detail, check });
+  return { v, all };
 }
 
-/** Eigener Dialog statt alert/confirm: die nativen fehlen in WKWebView (macOS/iPad). */
-export function ask(title: string, text: string, ok = "OK", cancel: string | null = "Abbrechen"): Promise<boolean> {
-  const dlg = byId<HTMLDialogElement>("ask");
-  byId("ask-title").textContent = title;
-  byId("ask-text").textContent = text;
-  byId("ask-ok").textContent = ok;
-  // Zerstörende Aktion rot (HIG), sonst Hauptaktion grün.
-  byId("ask-ok").classList.toggle("danger", /löschen|entfernen|ersetzen/i.test(ok));
-  const c = byId("ask-cancel");
-  c.hidden = cancel === null;
-  c.textContent = cancel ?? "";
-  dlg.returnValue = "";
-  dlg.showModal();
-  const input = byId<HTMLInputElement>("ask-input");
-  if (!input.hidden) input.focus();
-  return new Promise((resolve) => dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok"), { once: true }));
+export async function ask(title: string, text: string, ok = "OK", cancel: string | null = "Abbrechen", signal?: AbortSignal) {
+  return (await question(title, text, ok, cancel, { signal })).v === "ok";
 }
 
 export const tell = (title: string, text: string) => ask(title, text, "OK", null).then(() => {});
 
-/** Rückfrage mit Eingabefeld; `null` bei Abbruch. */
-export async function askText(title: string, text: string, ok: string, value = ""): Promise<string | null> {
-  const input = byId<HTMLInputElement>("ask-input");
-  input.hidden = false;
-  input.value = value;
-  // Enter bestätigt (der erste Knopf im Formular wäre sonst «Abbrechen»).
-  input.onkeydown = (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      byId<HTMLDialogElement>("ask").close("ok");
-    }
-  };
-  const confirmed = await ask(title, text, ok);
-  input.hidden = true;
-  return confirmed ? input.value.trim() : null;
+export async function askText(title: string, text: string, ok: string, value = "", signal?: AbortSignal) {
+  const answer = await question(title, text, ok, "Abbrechen", { input: "text", value, signal });
+  return answer.v === "ok" ? answer.value.trim() : null;
 }
 
-/** Passwort abfragen (verdeckt); wird nirgends gespeichert. */
-export async function askPassword(title: string, text: string, ok: string): Promise<string | null> {
-  const input = byId<HTMLInputElement>("ask-input");
-  input.type = "password";
-  input.hidden = false;
-  input.value = "";
-  input.onkeydown = (e) => e.key === "Enter" && (e.preventDefault(), byId<HTMLDialogElement>("ask").close("ok"));
-  try {
-    return (await ask(title, text, ok)) && input.value ? input.value : null; // nicht kürzen: Leerzeichen gehören zum Passwort
-  } finally {
-    input.hidden = true;
-    input.type = "text";
-    input.value = "";
-  }
+export async function askPassword(title: string, text: string, ok: string, signal?: AbortSignal) {
+  const answer = await question(title, text, ok, "Abbrechen", { input: "password", signal });
+  return answer.value || null; // Leerzeichen gehören zum Passwort
 }
 
 /** Fingerabdruck eines unbekannten SSH-Servers bestätigen lassen. `msg` beginnt mit HOSTKEY_UNKNOWN. */

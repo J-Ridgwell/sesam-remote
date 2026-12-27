@@ -1,3 +1,4 @@
+import { sshBroadcast } from "./broadcast";
 import { dropFiles } from "./dropfiles";
 import { locale } from "./i18n";
 import { Terminal } from "@xterm/xterm";
@@ -25,9 +26,9 @@ import { explain, recorder, remembers, toggleExclude } from "./recall";
 
 const FONT = "'JetBrains Mono Variable', 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace";
 
+const joinBroadcast = sshBroadcast();
+
 /** SSH-Shell als Tab. */
-/** Alle offenen Shells in diesem Fenster (für «An alle Shells senden»). */
-const allShells = new Set<{ send: (d: string) => unknown; name: string; local: boolean }>();
 
 export function shellTab(ctx: TabCtx): TabHandle {
   const c = ctx.conn;
@@ -89,6 +90,10 @@ export function shellTab(ctx: TabCtx): TabHandle {
   scrollbarState();
 
   let sid: string | null = null;
+  let generation = 0;
+  let opening = true;
+  let commandTimer = 0;
+  let broadcast: ReturnType<typeof joinBroadcast> | undefined;
   const enc = new TextEncoder();
   // Eingabe vor «verbunden» (Tippen während «Verbinde …», Antworten auf Terminal-Abfragen der ersten Ausgabe) nicht
   // wegwerfen, sondern wie ein echtes Terminal puffern und nach dem Verbinden senden: sonst fehlte oft der erste
@@ -96,7 +101,10 @@ export function shellTab(ctx: TabCtx): TabHandle {
   let early = ctx.extra?.typed ?? ""; // auch was vor dem Öffnen des Tabs getippt wurde (terminal.ts)
   const rec = recorder(c);
   const send = (text: string) => {
-    if (!sid) return void (early = (early + text).slice(-4096));
+    if (!sid) {
+      if (opening) early = (early + text).slice(-4096);
+      return;
+    }
     return api.shellWrite(sid, enc.encode(text)).catch((e) => (status.textContent = String(e)));
   };
   const flushEarly = () => {
@@ -111,14 +119,9 @@ export function shellTab(ctx: TabCtx): TabHandle {
   };
   const ro = new ResizeObserver(refit);
   ro.observe(host);
-  // «An alle Shells senden»: Eingabe geht zusätzlich an alle anderen offenen Shells (wie Broadcast im Windows Terminal).
-  // Lokale Terminals bleiben aussen vor: ein Befehl für die Server soll nie auf diesem Rechner laufen.
-  const me = { send, name: c.name, local: !!local };
-  allShells.add(me);
-  const targets = () => [...allShells].filter((s) => s !== me && !s.local);
   term.onData((d) => {
     send(d);
-    if (broadcast) for (const s of targets()) s.send(d);
+    if (ctx.isActive()) broadcast?.forward(d);
   });
 
   // Einstellungen wirken sofort auf offene Shells.
@@ -178,13 +181,15 @@ export function shellTab(ctx: TabCtx): TabHandle {
     }
     const s = sid;
     const dir = cwd || (await askText("Wohin hochladen?", `Den aktuellen Ordner der Shell kennt Sesam nicht (die Shell meldet ihn nicht). Ordner auf ${c.name}; leer = Home.`, "Hochladen", ""));
-    if (dir === null) return;
+    if (dir === null || s !== sid) return;
     status.textContent = `Lade ${paths.length} Element(e) hoch …`;
     try {
       const done = await api.shellUpload(s, paths, dir);
+      if (s !== sid) return;
       status.textContent = `Hochgeladen nach ${dir || "Home"}`;
       send(done.map(quote).join(" "));
     } catch (e) {
+      if (s !== sid) return;
       status.textContent = `Nicht hochgeladen: ${e}`;
     }
     term.focus();
@@ -295,22 +300,25 @@ export function shellTab(ctx: TabCtx): TabHandle {
     findInput.focus();
     findInput.select();
   };
-  let broadcast = false;
-  const broadcastBtn: HTMLButtonElement = toolButton(ICON.span, "An alle Shells senden", () => {
-    broadcast = !broadcast;
-    broadcastBtn.classList.toggle("on", broadcast);
-    broadcastBtn.setAttribute("aria-pressed", String(broadcast));
-    ctx.pane.classList.toggle("broadcasting", broadcast);
-    broadcastBanner.hidden = !broadcast;
-    broadcastBanner.textContent = `Achtung: Was du tippst, geht auch an ${targets().length} weitere SSH-Shell(s) (lokale Terminals nicht).`;
-    status.textContent = broadcast ? "Eingabe geht an alle SSH-Shells." : "";
+  const broadcastBtn = toolButton(ICON.span, "An alle Shells senden", () => {
+    broadcast?.toggle();
     term.focus();
   }, { secondary: true });
   const broadcastBanner = Object.assign(document.createElement("div"), { className: "broadcast-banner", hidden: true });
   broadcastBanner.setAttribute("role", "alert");
   host.before(broadcastBanner);
-  // Im lokalen Terminal gibt es nichts zu verteilen.
   broadcastBtn.hidden = !!local;
+  broadcastBtn.disabled = true;
+  const showTargets = (names: string[], available: boolean) => {
+    const on = names.length > 0;
+    broadcastBtn.disabled = !available;
+    broadcastBtn.classList.toggle("on", on);
+    broadcastBtn.setAttribute("aria-pressed", String(on));
+    ctx.pane.classList.toggle("broadcasting", on);
+    broadcastBanner.hidden = !on;
+    broadcastBanner.textContent = on ? `Achtung: Was du tippst, geht auch an ${names.length} weitere SSH-Shell(s) (lokale Terminals nicht).` : "";
+    if (on) broadcastBanner.append(" ", Object.assign(document.createElement("span"), { translate: false, textContent: names.join(", ") }));
+  };
   // Textbausteine je Verbindung (lokal gespeichert, keine Passwörter hinein).
   const snipKey = `sesam.snippets.${c.id.startsWith("local:") ? "local" : c.id}`;
   const snippets = async () => {
@@ -497,49 +505,76 @@ export function shellTab(ctx: TabCtx): TabHandle {
   };
 
   // ---------- Verbinden ----------
+  const closeSession = (handoff = false) => {
+    generation++;
+    opening = false;
+    early = "";
+    clearTimeout(commandTimer);
+    clearTimeout(hostTimer);
+    broadcast?.close();
+    broadcast = undefined;
+    if (sid && !handoff) void api.shellClose(sid).catch(() => {});
+    sid = null;
+    doorsBtn.hidden = true;
+  };
   const connect = async () => {
+    const attempt = ++generation;
+    opening = true;
     refit();
     if (ctx.isActive()) term.focus(); // schon während «Verbinde …» tippen können
     const onEvent = (e: Parameters<Parameters<typeof api.shellOpen>[4]>[0]) => {
+      if (attempt !== generation) return;
       if (e.kind === "data") {
         const bytes = new Uint8Array(e.data);
         term.write(bytes);
         rec.feed(bytes);
       }
       else {
+        closeSession();
         status.textContent = e.reason;
         ctx.setState("closed");
-        void offerHold();
+        if (ctx.isActive()) void offerHold();
       }
     };
     let trust: string | null = null;
     for (;;) {
       try {
         const at = ctx.extra?.attach;
+        let opened: string;
         if (at) {
           // Laufende Shell aus einem anderen Fenster: bisherigen Text zeigen, dann weiter.
           if (typeof at.state === "string") term.write(at.state);
           await api.shellAttach(at.sid, onEvent);
-          sid = at.sid;
+          opened = at.sid;
           handoffDone(at.token);
-          api.shellResize(sid, term.cols, term.rows).catch(() => {});
-        } else if (local) sid = await api.termOpen(local, term.cols || 80, term.rows || 24, onEvent);
-        else sid = await api.shellOpen(c.id, term.cols || 80, term.rows || 24, trust, onEvent, ctx.slot());
+        } else if (local) opened = await api.termOpen(local, term.cols || 80, term.rows || 24, onEvent);
+        else opened = await api.shellOpen(c.id, term.cols || 80, term.rows || 24, trust, onEvent, ctx.slot());
+        // Der Tab oder die Gegenseite kann vor der Antwort schon geschlossen sein.
+        if (attempt !== generation) return void api.shellClose(opened).catch(() => {});
+        sid = opened;
+        opening = false;
+        if (at) api.shellResize(sid, term.cols, term.rows).catch(() => {});
+        if (!local) broadcast = joinBroadcast(c.name, send, showTargets);
         status.textContent = "";
         flushEarly();
         // Vorgegebener Befehl (z. B. Setup-Script): getippt, der Benutzer sieht und bestätigt alles im Terminal.
-        if (ctx.extra?.command && !at) setTimeout(() => send(ctx.extra!.command!), 400);
+        const command = ctx.extra?.command;
+        if (command && !at) commandTimer = window.setTimeout(() => {
+          if (attempt === generation) send(command);
+        }, 400);
         ctx.setState("connected");
         if (ctx.isActive()) term.focus();
         if (!local) void (watchHost(), refreshDoors());
       } catch (e) {
+        if (attempt !== generation) return;
         const msg = String(e);
         if (trust === null && msg.startsWith(HOSTKEY_UNKNOWN)) {
           trust = await askHostKey(c.address, msg);
+          if (attempt !== generation) return;
           if (trust) continue;
           status.textContent = "Verbindung abgebrochen: Server nicht bestätigt.";
         } else status.textContent = localNetworkText(msg, c.address) ?? `Keine Verbindung: ${msg}`;
-        early = ""; // nicht später an eine andere Sitzung schicken
+        closeSession();
         ctx.setState("closed");
       }
       break;
@@ -552,9 +587,6 @@ export function shellTab(ctx: TabCtx): TabHandle {
   const bufferText = () => serialize.serialize({ scrollback: 2000 });
   return {
     reconnect() {
-      if (sid) api.shellClose(sid); // schliesst auch die Türen
-      sid = null;
-      doorsBtn.hidden = true;
       term.write("\r\n\x1b[2m— Neu verbinden —\x1b[0m\r\n");
       void connect();
     },
@@ -566,16 +598,13 @@ export function shellTab(ctx: TabCtx): TabHandle {
     },
     close() {
       rec.flush();
-      clearTimeout(hostTimer);
+      closeSession(handedOff);
       ro.disconnect();
       kb.dispose();
       closePop();
-      allShells.delete(me);
       removeEventListener("sesam:terminal-settings", applySettings);
       unlistenDrop.then((u) => u());
       scheme.removeEventListener("change", applySettings);
-      if (sid && !handedOff) api.shellClose(sid);
-      sid = null;
       document.fonts.removeEventListener("loadingdone", remeasure);
       term.dispose();
     },

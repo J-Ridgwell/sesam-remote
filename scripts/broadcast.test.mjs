@@ -1,0 +1,30 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { sshBroadcast } from "../src/broadcast.ts";
+
+test("Broadcast nimmt neue und erneut verbundene SSH-Shells nie stillschweigend auf", () => {
+  const join = sshBroadcast();
+  const sent = [];
+  let shown;
+  const source = join("A", assert.fail, (names, available) => { shown = { names, available }; });
+  const peer = (name) => join(name, (text) => sent.push(name + text), () => {});
+  source.toggle();
+  assert.deepEqual(shown, { names: [], available: false });
+  const b = peer("B");
+  source.forward("0");
+  source.toggle();
+  const c = peer("C");
+  source.forward("1");
+  assert.deepEqual(shown.names, ["B"]);
+  b.close();
+  peer("B");
+  source.forward("2");
+  assert.deepEqual(shown.names, []);
+  source.toggle();
+  assert.deepEqual(shown.names, ["C", "B"]);
+  c.close();
+  source.forward("3");
+  source.close();
+  source.forward("4");
+  assert.deepEqual(sent, ["B1", "B3"]);
+});

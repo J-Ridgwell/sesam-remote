@@ -316,17 +316,19 @@ async function wakeAndOpen(c: Connection) {
   } catch (e) {
     return tell("Aufwecken nicht möglich", String(e));
   }
-  tell("Aufwecken …", `Sesam hat ${c.name} ein Wake-on-LAN-Signal geschickt und verbindet, sobald der Rechner antwortet (höchstens 2 Minuten).`);
+  const notice = new AbortController();
+  void ask("Aufwecken …", `Sesam hat ${c.name} ein Wake-on-LAN-Signal geschickt und verbindet, sobald der Rechner antwortet (höchstens 2 Minuten).`, "OK", null, notice.signal);
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 3000));
     const ms = await api.connReach(c.id).catch(() => null);
     if (ms !== null) {
       reachOf.set(c.id, ms);
-      document.querySelector<HTMLDialogElement>("dialog[open]#ask")?.close();
+      notice.abort();
       render();
       return open(c, mainView(c));
     }
   }
+  notice.abort();
   tell("Keine Antwort", `${c.name} hat nach 2 Minuten nicht geantwortet. Ist Wake-on-LAN im BIOS/UEFI und in der Netzwerkkarte eingeschaltet, und ist der Rechner im selben Netz?`);
 }
 
@@ -1509,27 +1511,33 @@ if (!detachedWindow && !settingsWindow) {
 }
 // Rückfrage des SSH-Servers (keyboard-interactive): Einmalcode, PIN oder Passwort, je Frage ein Dialog.
 interface SshAsk { id: number; host: string; user: string; name: string; instructions: string; prompts: [string, boolean][] }
-const notices = new Set<number>();
-if (!detachedWindow && !settingsWindow)
-  listen<number>("ssh-prompt-done", ({ payload: id }) => notices.has(id) && (document.getElementById("ask") as HTMLDialogElement).close());
-if (!detachedWindow && !settingsWindow)
+if (!detachedWindow && !settingsWindow) {
+  const prompts = new Map<number, AbortController>();
+  listen<number>("ssh-prompt-done", ({ payload: id }) => prompts.get(id)?.abort());
   listen<SshAsk>("ssh-prompt", async ({ payload: a }) => {
-    // Ohne Frage: Hinweis (z. B. «Sicherheitsschlüssel berühren»), schliesst sich mit «ssh-prompt-done».
-    if (!a.prompts.length) {
-      notices.add(a.id);
-      await ask(a.name, a.instructions, "OK", null);
-      return void notices.delete(a.id);
+    const controller = new AbortController();
+    prompts.set(a.id, controller);
+    const { signal } = controller;
+    try {
+      if (!a.prompts.length) {
+        await ask(a.name, a.instructions, "OK", null, signal);
+        return;
+      }
+      const answers: string[] = [];
+      const title = a.name.trim() ? `${a.name} · ${a.user}@${a.host}` : `Anmeldung an ${a.user}@${a.host}`;
+      for (const [prompt, echo] of a.prompts) {
+        const text = [a.instructions.trim(), prompt.trim()].filter(Boolean).join("\n\n");
+        const v = echo ? await askText(title, text, "Anmelden", "", signal) : await askPassword(title, text, "Anmelden", signal);
+        if (signal.aborted) return;
+        if (v === null) return void api.sshPromptAnswer(a.id, null);
+        answers.push(v);
+      }
+      void api.sshPromptAnswer(a.id, answers);
+    } finally {
+      prompts.delete(a.id);
     }
-    const answers: string[] = [];
-    for (const [prompt, echo] of a.prompts) {
-      const text = [a.instructions.trim(), prompt.trim()].filter(Boolean).join("\n\n");
-      const title = a.name.trim() || `Anmeldung an ${a.user}@${a.host}`;
-      const v = echo ? await askText(title, text, "Anmelden") : await askPassword(title, text, "Anmelden");
-      if (v === null) return void api.sshPromptAnswer(a.id, null);
-      answers.push(v);
-    }
-    void api.sshPromptAnswer(a.id, answers);
   });
+}
 for (const b of document.querySelectorAll<HTMLElement>("[data-help]")) {
   // Gleiches Fragezeichen wie bei den Feldern; beim RDP-Block die Anleitung zum gewählten Betriebssystem.
   if (b.classList.contains("help-btn")) b.innerHTML = ICON.question;

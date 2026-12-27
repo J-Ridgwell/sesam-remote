@@ -510,6 +510,9 @@ async fn ask_ui(mut a: Ask) -> Option<Vec<String>> {
     show(a);
     let r = tokio::time::timeout(std::time::Duration::from_secs(300), rx).await;
     WAITING.lock().unwrap().remove(&id);
+    if r.is_err() {
+        notice_done(id); // Auch eine noch wartende Rückfrage aus der Oberfläche entfernen.
+    }
     r.ok().and_then(|r| r.ok()).flatten()
 }
 
