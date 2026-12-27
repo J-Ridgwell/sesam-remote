@@ -645,7 +645,10 @@ pub(crate) async fn sync_now(path: State<'_, LibraryPath>) -> Result<Option<(Str
 fn sync_apply(path: &LibraryPath, folder: &std::path::Path, password: &str) -> Result<(String, bool), String> {
     let _g = LIBRARY_LOCK.lock().unwrap();
     let local = local_contents(path)?;
-    let merged = crate::sync::run(folder, &path.0.with_file_name("sync-base.sesam"), password, &local)?;
+    crate::sync::run(folder, &path.0.with_file_name("sync-base.sesam"), password, &local, |merged| save_merged(path, &local, merged))
+}
+
+fn save_merged(path: &LibraryPath, local: &backup::Contents, merged: &backup::Contents) -> Result<(String, bool), String> {
     let conns: Vec<Connection> = merged.connections.iter().map(|v| serde_json::from_value(v.clone()).map_err(|e| format!("Verbindung nicht lesbar: {e}"))).collect::<Result<_, _>>()?;
     for c in &conns {
         c.validate()?;

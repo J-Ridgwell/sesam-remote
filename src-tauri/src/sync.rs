@@ -125,8 +125,9 @@ fn write(path: &Path, c: &Contents, password: &str) -> Result<(), String> {
 }
 
 /// Ein Abgleich. `base` ist die Datei mit dem Stand des letzten Abgleichs (auf diesem Gerät, auch verschlüsselt).
-/// Liefert den zusammengeführten Stand; der Ordner und `base` sind danach auf diesem Stand.
-pub fn run(folder: &Path, base: &Path, password: &str, local: &Contents) -> Result<Contents, String> {
+/// Erst lokal prüfen und übernehmen. Sonst gilt ein wegen eines Schreibfehlers fehlender
+/// Eintrag beim nächsten Versuch als absichtlich gelöscht und verschwindet auch im Ordner.
+pub fn run<T>(folder: &Path, base: &Path, password: &str, local: &Contents, apply: impl FnOnce(&Contents) -> Result<T, String>) -> Result<T, String> {
     if !folder.is_dir() {
         return Err(format!("Ordner für den Abgleich fehlt: {}", folder.display()));
     }
@@ -136,9 +137,10 @@ pub fn run(folder: &Path, base: &Path, password: &str, local: &Contents) -> Resu
         None => clone(local)?,
         Some(r) => merge(&read(base, password).ok().flatten().unwrap_or_default(), local, r)?,
     };
+    let result = apply(&merged)?;
     write(&shared, &merged, password)?;
     write(base, &merged, password)?;
-    Ok(merged)
+    Ok(result)
 }
 
 fn clone(c: &Contents) -> Result<Contents, String> {
@@ -179,21 +181,43 @@ mod tests {
         let mut a = super::Contents::default();
         a.connections.push(json!({"id": "x", "name": "Server"}));
         a.secrets.push(("x".into(), "password".into(), "geheim".into()));
-        let first = super::run(&shared, &one.join("base"), pw, &a).unwrap();
+        let first = super::run(&shared, &one.join("base"), pw, &a, super::clone).unwrap();
         assert_eq!(first.connections.len(), 1);
         // Zweites Gerät mit eigenem Eintrag bekommt beide.
         let mut b = super::Contents::default();
         b.connections.push(json!({"id": "y", "name": "NAS"}));
-        let second = super::run(&shared, &two.join("base"), pw, &b).unwrap();
+        let second = super::run(&shared, &two.join("base"), pw, &b, super::clone).unwrap();
         assert_eq!(second.connections.len(), 2);
         assert_eq!(second.secrets, vec![("x".to_string(), "password".to_string(), "geheim".to_string())]);
         // Erstes Gerät löscht «x»: nach dem Abgleich ist er überall weg, «y» kommt dazu.
         let mut a2 = super::Contents::default();
         a2.connections.push(json!({"id": "y", "name": "NAS"}));
-        let third = super::run(&shared, &one.join("base"), pw, &a2).unwrap();
+        let third = super::run(&shared, &one.join("base"), pw, &a2, super::clone).unwrap();
         assert_eq!(third.connections.len(), 1);
         assert!(third.secrets.is_empty());
-        assert!(super::run(&shared, &dir.join("base3"), "falsches passwort", &a2).err().unwrap().contains("passt nicht"));
+        assert!(super::run(&shared, &dir.join("base3"), "falsches passwort", &a2, super::clone).err().unwrap().contains("passt nicht"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lokaler_schreibfehler_loescht_beim_zweiten_versuch_keine_fernen_eintraege() {
+        let dir = std::env::temp_dir().join(format!("sesam-sync-retry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (base, shared) = (dir.join("base"), dir.join(super::FILE));
+        let pw = "langes passwort";
+        let mut local = super::Contents::default();
+        super::write(&base, &local, pw).unwrap();
+        let mut remote = super::Contents::default();
+        remote.connections.push(json!({"id": "x"}));
+        super::write(&shared, &remote, pw).unwrap();
+        local.connections.push(json!({"id": "y"}));
+        let before = || (std::fs::read(&base).unwrap(), std::fs::read(&shared).unwrap());
+        let original = before();
+        let attempt = super::run(&dir, &base, pw, &local, |_| Err::<(), _>("Datenträger voll".into()));
+        assert_eq!(attempt.unwrap_err(), "Datenträger voll");
+        assert_eq!(before(), original);
+        let retry = super::run(&dir, &base, pw, &local, super::clone).unwrap();
+        assert_eq!(retry.connections, [json!({"id": "y"}), json!({"id": "x"})]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
