@@ -365,6 +365,7 @@ fn set_desktop_size(w: u16, h: u16, screen: Option<Screen>) -> Vec<u8> {
 
 #[derive(Default)]
 struct Shared {
+    size: (u16, u16),
     /// Server kann SetDesktopSize (hat ExtendedDesktopSize geschickt).
     resizable: bool,
     /// Server hat eine Grössenänderung abgelehnt: nicht weiter fragen.
@@ -402,7 +403,7 @@ impl Session {
                 }
             }
         });
-        let shared = Arc::new(Mutex::new(Shared::default()));
+        let shared = Arc::new(Mutex::new(Shared { size: (init.width, init.height), ..Shared::default() }));
         let credit = Arc::new(tokio::sync::Semaphore::new(FRAMES_IN_FLIGHT));
         let (o, sh, cr) = (out.clone(), shared.clone(), credit.clone());
         let reader = tokio::spawn(async move {
@@ -426,6 +427,19 @@ impl Session {
         if self.credit.available_permits() < FRAMES_IN_FLIGHT {
             self.credit.add_permits(1);
         }
+    }
+
+    /// Der neue Kanal kann die alten Bilder nicht mehr bestätigen. Ohne
+    /// inkrementelle Übertragung auch einen unveränderten Desktop neu anfordern.
+    pub fn refresh(&self, resize: impl FnOnce(u16, u16)) -> bool {
+        if self.reader.is_finished() {
+            return false;
+        }
+        let sh = self.shared.lock().unwrap();
+        let (w, h) = sh.size;
+        resize(w, h);
+        self.credit.add_permits(FRAMES_IN_FLIGHT.saturating_sub(self.credit.available_permits()));
+        self.out.send(update_request(false, w, h)).is_ok()
     }
 
     pub fn send(&self, msg: Vec<u8>) {
@@ -636,6 +650,7 @@ impl<R: AsyncRead + Unpin> Reader<R> {
                     if let Some((w, h)) = new_size.take() {
                         check_size(w, h)?;
                         self.fb.resize(w, h);
+                        self.shared.lock().unwrap().size = (w, h);
                         dirty.clear();
                         resized = true;
                         if !emit(Event::Resize { width: w, height: h }) {
@@ -856,6 +871,26 @@ mod tests {
             s.read_exact(&mut rest).await.unwrap();
         });
         assert_eq!(handshake(c, &login("", None)).await.unwrap().1.width, 2);
+    }
+
+    #[tokio::test]
+    async fn resume_requests_full_frame_at_latest_server_size() {
+        let (c, mut server) = duplex(4096);
+        let (tx, mut rx) = unbounded_channel();
+        let session = Session::start(c, ServerInit { width: 2, height: 1, name: String::new() }, move |e| tx.send(e).is_ok());
+        assert_eq!(rx.recv().await, Some(Event::Resize { width: 2, height: 1 }));
+        let mut req = [0u8; 10];
+        server.read_exact(&mut req).await.unwrap();
+        server.write_all(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 3]).await.unwrap();
+        server.write_all(&ENC_DESKTOP_SIZE.to_be_bytes()).await.unwrap();
+        assert_eq!(rx.recv().await, Some(Event::Resize { width: 4, height: 3 }));
+        server.read_exact(&mut req).await.unwrap();
+        session.credit.forget_permits(FRAMES_IN_FLIGHT);
+        assert!(session.refresh(|w, h| assert_eq!((w, h), (4, 3))));
+        assert_eq!(session.credit.available_permits(), FRAMES_IN_FLIGHT);
+        server.read_exact(&mut req).await.unwrap();
+        assert_eq!(req, update_request(false, 4, 3).as_slice());
+        session.close();
     }
 
     #[tokio::test]

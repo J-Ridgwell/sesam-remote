@@ -186,8 +186,30 @@ pub(crate) fn app_exit(app: AppHandle) {
 
 /// Laufende Desktop-Sitzung (VNC/RDP) an das Fenster dieses Kanals hängen.
 #[tauri::command]
-pub(crate) fn desktop_attach(sid: String, on_event: Channel<InvokeResponseBody>) -> Result<(), String> {
-    relay::DESKTOPS.lock().unwrap().get(&sid).ok_or("Desktop-Sitzung geschlossen")?.swap(on_event);
+pub(crate) fn desktop_attach(
+    desktops: State<Desktops>,
+    sessions: State<RdpSessions>,
+    sid: String,
+    on_event: Channel<InvokeResponseBody>,
+    refresh: Option<bool>,
+) -> Result<(), String> {
+    let events = relay::DESKTOPS.lock().unwrap().get(&sid).ok_or("Desktop-Sitzung geschlossen")?.clone();
+    events.swap(on_event);
+    // Nach dem App-Wechsel können Grösse, Bildteile und Bestätigungen fehlen.
+    // Erst den Kanal tauschen, damit das vollständige Bild sicher dort ankommt.
+    if refresh == Some(true) {
+        let alive = if let Some(d) = desktops.0.lock().unwrap().get(&sid) {
+            d.session.refresh(|w, h| {
+                let _ = events.send(frame(1, &[w, h], &[]));
+            })
+        } else {
+            sessions.0.lock().unwrap().get(&sid).is_some_and(rdp::Session::refresh)
+        };
+        if !alive {
+            // Auch die Schlussmeldung kann im alten Kanal hängen.
+            let _ = events.send(frame(3, &[], "Desktop-Sitzung geschlossen".as_bytes()));
+        }
+    }
     Ok(())
 }
 

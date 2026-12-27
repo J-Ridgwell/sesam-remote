@@ -119,6 +119,8 @@ pub enum Input {
     Clipboard(ClipboardMessage),
     /// Die Oberfläche hat ein Bild gezeichnet.
     Ack,
+    /// Der Bildkanal wurde nach einem App-Wechsel ersetzt.
+    Refresh,
     /// Nachrichten eines dynamischen Kanals von ausserhalb der Schleife (Mikrofon, src/rdpmic.rs).
     Dvc(Vec<ironrdp_svc::SvcMessage>),
 }
@@ -158,6 +160,9 @@ pub struct Session {
 impl Session {
     pub fn send(&self, i: Input) {
         let _ = self.tx.send(i);
+    }
+    pub fn refresh(&self) -> bool {
+        self.tx.send(Input::Refresh).is_ok()
     }
     /// Trennen wie FreeRDP: MCS «Disconnect Provider Ultimatum» (vom Benutzer gewünscht), dann TCP zu.
     /// Hart abgebrochen wird erst, wenn das nach 2 s nicht geklappt hat.
@@ -1174,6 +1179,34 @@ fn crop(img: &DecodedImage, r: Rect) -> Vec<u8> {
     out
 }
 
+/// Den neuen Kanal auch ohne weitere Änderung am Server vollständig befüllen.
+/// Die Grösse kann sich geändert haben, während die Webansicht angehalten war.
+fn replay_desktop(image: &DecodedImage, first_image: bool, emit: &impl Fn(Event) -> bool) -> Option<usize> {
+    let (width, height) = (image.width(), image.height());
+    if !emit(Event::Resize { width, height }) {
+        return None;
+    }
+    if !first_image {
+        return Some(FRAMES_IN_FLIGHT);
+    }
+    let rect = Rect { x: 0, y: 0, w: width, h: height };
+    emit(Event::Frame(vec![(rect, crop(image, rect))])).then_some(FRAMES_IN_FLIGHT - 1)
+}
+
+/// Ein vom System entzogener Videodecoder kann alle folgenden Bilder verwerfen,
+/// obwohl Eingaben weiter ankommen. Nur bei einem neuen Dekodierfehler nach dem
+/// Fortsetzen den Grafikkanal einmal neu aushandeln (inkl. Decoder und Referenzbilder).
+fn recover_graphics(stage: &mut ActiveStage, previous_drops: u64) -> Result<Option<Vec<u8>>, String> {
+    let Some(mut channel) = stage.get_dvc_mut::<GraphicsPipelineClient>() else { return Ok(None) };
+    if channel.processor().dropped_updates() <= previous_drops {
+        return Ok(None);
+    }
+    let Some(reset) = channel.processor_mut().request_protocol_reset() else { return Ok(None) };
+    let msgs = ironrdp_dvc::encode_dvc_messages(channel.channel_id(), vec![Box::new(reset)], ironrdp_svc::ChannelFlags::empty()).map_err(err)?;
+    tracing::info!("RDP: Grafikkanal nach Dekodierfehler beim Fortsetzen neu aushandeln");
+    stage.encode_dvc_messages(msgs).map(Some).map_err(err)
+}
+
 async fn active(
     result: ConnectionResult,
     framed: Framed,
@@ -1186,6 +1219,8 @@ async fn active(
     let size = result.desktop_size;
     let mut image = DecodedImage::new(ironrdp_graphics::image_processing::PixelFormat::RgbA32, size.width, size.height);
     let mut shown = (image.width(), image.height());
+    let mut redraw = (result.refresh_rect_support, result.suppress_output_support);
+    let mut watch_decoder = None;
     let activation = result.activation_factory;
     let mut stage: ActiveStage = ActiveStageBuilder {
         static_channels: result.static_channels,
@@ -1298,6 +1333,19 @@ async fn active(
                         credit = (credit + 1).min(FRAMES_IN_FLIGHT);
                         Vec::new()
                     }
+                    Input::Refresh => {
+                        let Some(remaining) = replay_desktop(&image, first_image, emit) else {
+                            return Ok(Flow::Closed("Fenster geschlossen".into()));
+                        };
+                        credit = remaining;
+                        dirty.clear();
+                        last_frame = std::time::Instant::now();
+                        watch_decoder = stage.get_dvc::<GraphicsPipelineClient>().map(|ch| ch.processor().dropped_updates());
+                        for frame in stage.request_full_redraw(image.width(), image.height(), redraw.0, redraw.1).map_err(err)? {
+                            writer.write_all(&frame).await.map_err(|e| e.to_string())?;
+                        }
+                        continue;
+                    }
                     Input::Dvc(msgs) => {
                         let frame = stage.process_svc_processor_messages(ironrdp_svc::SvcProcessorMessages::<ironrdp_dvc::DrdynvcClient>::new(msgs)).map_err(err)?;
                         if !frame.is_empty() {
@@ -1358,6 +1406,7 @@ async fn active(
             match out {
                 ActiveStageOutput::ResponseFrame(f) => writer.write_all(&f).await.map_err(|e| e.to_string())?,
                 ActiveStageOutput::GraphicsUpdate(r) => {
+                    watch_decoder = None;
                     // EGFX ResetGraphics (z. B. nach einer Grössenänderung) vergrössert/verkleinert `image` selbst:
                     // neue Grösse zuerst melden, sonst landen die Bildteile in der alten Fläche (schwarz/verschoben).
                     if (image.width(), image.height()) != shown {
@@ -1421,8 +1470,12 @@ async fn active(
                                 enable_server_pointer,
                                 pointer_software_rendering,
                                 static_channel_chunk_size,
+                                refresh_rect_support,
+                                suppress_output_support,
                                 ..
                             } => {
+                                redraw = (refresh_rect_support, suppress_output_support);
+                                watch_decoder = None;
                                 image = DecodedImage::new(ironrdp_graphics::image_processing::PixelFormat::RgbA32, desktop_size.width, desktop_size.height);
                                 shown = (image.width(), image.height());
                                 if !stage.reactivate(
@@ -1449,6 +1502,13 @@ async fn active(
                 ActiveStageOutput::Terminate(reason) => return Ok(Flow::Closed(reason.to_string())),
                 _ => {}
             }
+        }
+        // Erst alle Antworten (inkl. Frame-ACK) der bisherigen Grafikpipeline senden.
+        if let Some(drops) = watch_decoder
+            && let Some(frame) = recover_graphics(&mut stage, drops)?
+        {
+            watch_decoder = None;
+            writer.write_all(&frame).await.map_err(|e| e.to_string())?;
         }
         // Bild schicken, wenn die Oberfläche bereit ist (oder eine Bestätigung seit 1 s fehlt).
         if !dirty.is_empty() && (credit > 0 || last_frame.elapsed() > std::time::Duration::from_secs(1)) {
@@ -1504,6 +1564,58 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn resume_replays_size_and_full_desktop_with_fresh_credit() {
+        let image = DecodedImage::new(ironrdp_graphics::image_processing::PixelFormat::RgbA32, 2, 2);
+        let events = std::cell::RefCell::new(Vec::new());
+        let emit = |event| { events.borrow_mut().push(event); true };
+        assert_eq!(replay_desktop(&image, true, &emit), Some(FRAMES_IN_FLIGHT - 1));
+        assert_eq!(events.take(), vec![
+            Event::Resize { width: 2, height: 2 },
+            Event::Frame(vec![(Rect { x: 0, y: 0, w: 2, h: 2 }, [0, 0, 0, 255].repeat(4))]),
+        ]);
+        // Noch kein Bild empfangen: kein schwarzes Bild vortäuschen.
+        assert_eq!(replay_desktop(&image, false, &emit), Some(FRAMES_IN_FLIGHT));
+        assert_eq!(events.take(), vec![Event::Resize { width: 2, height: 2 }]);
+        assert_eq!(replay_desktop(&image, true, &|_| false), None);
+    }
+
+    #[test]
+    fn resume_resets_graphics_only_on_a_new_decode_failure() {
+        use ironrdp_dvc::{DrdynvcClient, DvcProcessor};
+        use ironrdp_egfx::pdu::{CapabilitiesConfirmPdu, CapabilitiesV107Flags, CapabilitySet, Codec1Type, CreateSurfacePdu, GfxPdu, PixelFormat, WireToSurface1Pdu};
+        use ironrdp_pdu::geometry::ExclusiveRectangle;
+        let mut gfx = GraphicsPipelineClient::new(Box::new(NoGfxCallbacks), None);
+        for pdu in [
+            GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(&CapabilitySet::V10_7 { flags: CapabilitiesV107Flags::empty() })),
+            GfxPdu::CreateSurface(CreateSurfacePdu { surface_id: 1, width: 64, height: 64, pixel_format: PixelFormat::XRgb }),
+            GfxPdu::WireToSurface1(WireToSurface1Pdu {
+                surface_id: 1,
+                codec_id: Codec1Type::ClearCodec,
+                pixel_format: PixelFormat::XRgb,
+                destination_rectangle: ExclusiveRectangle { left: 0, top: 0, right: 64, bottom: 64 },
+                bitmap_data: vec![0xff; 16], // nicht dekodierbar
+            }),
+        ] {
+            let bytes = ironrdp_pdu::encode_vec(&pdu).unwrap();
+            gfx.process(7, &ironrdp_graphics::zgfx::wrap_uncompressed(&bytes)).unwrap();
+        }
+        assert_eq!(gfx.dropped_updates(), 1);
+        let mut dvc = DrdynvcClient::new().with_dynamic_channel(gfx);
+        let create = ironrdp_dvc::pdu::DrdynvcServerPdu::Create(ironrdp_dvc::pdu::CreateRequestPdu::new(7, ironrdp_egfx::CHANNEL_NAME.into()));
+        ironrdp_svc::SvcProcessor::process(&mut dvc, &ironrdp_pdu::encode_vec(&create).unwrap()).unwrap();
+        let mut channels = ironrdp_svc::StaticChannelSet::new();
+        channels.insert(dvc);
+        channels.attach_channel_id(std::any::TypeId::of::<DrdynvcClient>(), 1004);
+        let mut stage = ActiveStageBuilder {
+            static_channels: channels, user_channel_id: 1001, io_channel_id: 1003, message_channel_id: None,
+            share_id: 1, compression_type: None, enable_server_pointer: true, pointer_software_rendering: false,
+        }.build();
+        assert!(recover_graphics(&mut stage, 1).unwrap().is_none());
+        assert!(!recover_graphics(&mut stage, 0).unwrap().unwrap().is_empty());
+        assert!(recover_graphics(&mut stage, 0).unwrap().is_none());
+    }
 
     #[test]
     fn disconnect_sends_user_requested_ultimatum() {

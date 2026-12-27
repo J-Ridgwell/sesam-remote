@@ -218,11 +218,8 @@ export const api = {
     ch.onmessage = onEvent;
     return invoke<void>("shell_attach", { sid, onEvent: ch });
   },
-  desktopAttach: (sid: string, onFrame: (v: DataView) => void) => {
-    const ch = new Channel<ArrayBuffer>();
-    ch.onmessage = (m) => onFrame(asDataView(m));
-    return invoke<void>("desktop_attach", { sid, onEvent: ch });
-  },
+  desktopAttach: (sid: string, onEvent: Channel<ArrayBuffer>, refresh = false) =>
+    invoke<void>("desktop_attach", { sid, onEvent, refresh }),
   /** Lokales Terminal (PTY) mit einem Profil starten; Schreiben/Grösse/Schliessen wie bei der SSH-Shell. */
   /** Zwischenablage über das System statt navigator.clipboard (das fragt in WebView2 nach einer Berechtigung). */
   // iPad: Lesen nur nach Bestätigung durch den Nutzer; die Webansicht zeigt dafür «Einsetzen» an (Schreiben geht direkt).
@@ -242,11 +239,8 @@ export const api = {
   shellClose: (sid: string) => invoke<void>("shell_close", { sid }),
   /** Binärrahmen: 0 Rechteck, 1 Grösse, 3 Ende, 4 Glocke, 5 Hinweis, 6 Mauszeiger (siehe lib.rs `frame`). */
   /** remember: bestätigten Fingerabdruck speichern (sonst nur diese Verbindung). */
-  vncOpen: (id: string, trust: string | null, remember: boolean, onFrame: (v: DataView) => void) => {
-    const ch = new Channel<ArrayBuffer>();
-    ch.onmessage = (m) => onFrame(asDataView(m));
-    return invoke<string>("vnc_open", { id, trust, remember, onEvent: ch });
-  },
+  vncOpen: (id: string, trust: string | null, remember: boolean, onEvent: Channel<ArrayBuffer>) =>
+    invoke<string>("vnc_open", { id, trust, remember, onEvent }),
   desktopAck: (sid: string) => invoke<void>("desktop_ack", { sid }),
   shellProbe: (sid: string) =>
     invoke<{ model: string; osId: string; temp: number | null; undervoltNow: boolean; undervoltSinceBoot: boolean }>("shell_probe", { sid }),
@@ -258,11 +252,8 @@ export const api = {
   vncSetSize: (sid: string, width: number, height: number) => invoke<boolean>("vnc_set_size", { sid, width, height }),
   vncClipboardSync: (sid: string) => invoke<void>("vnc_clipboard_sync", { sid }),
   vncClose: (sid: string) => invoke<void>("vnc_close", { sid }),
-  rdpOpen: (id: string, trust: string | null, remember: boolean, width: number, height: number, onFrame: (v: DataView) => void) => {
-    const ch = new Channel<ArrayBuffer>();
-    ch.onmessage = (m) => onFrame(asDataView(m));
-    return invoke<string>("rdp_open", { id, trust, remember, width, height, scale: displayScale(), onEvent: ch });
-  },
+  rdpOpen: (id: string, trust: string | null, remember: boolean, width: number, height: number, onEvent: Channel<ArrayBuffer>) =>
+    invoke<string>("rdp_open", { id, trust, remember, width, height, scale: displayScale(), onEvent }),
   rdpPointer: (sid: string, x: number, y: number, buttons: number) => invoke<void>("rdp_pointer", { sid, x, y, buttons }),
   rdpWheel: (sid: string, vertical: boolean, units: number) => invoke<void>("rdp_wheel", { sid, vertical, units }),
   rdpKey: (sid: string, code: string, key: string, down: boolean, altgr: boolean) => invoke<void>("rdp_key", { sid, code, key, down, altgr }),

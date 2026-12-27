@@ -2,7 +2,8 @@ import { availableMonitors, getCurrentWindow, PhysicalPosition, PhysicalSize, pr
 import { tr } from "./i18n";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
-import { api, CERT_CHANGED, CERT_UNKNOWN, desktopProtocol } from "./api";
+import { api, asDataView, CERT_CHANGED, CERT_UNKNOWN, desktopProtocol } from "./api";
+import { desktopFeed } from "./desktopfeed";
 import { ask, choose } from "./ui";
 import { keysym } from "./keysym";
 import { ICON } from "./icons";
@@ -15,7 +16,7 @@ import { isTouch } from "./osk";
 import { remoteSize } from "./desksize";
 import { explainRdpError, localNetworkHint, rejectedHint, vncAuthHint, type Hint } from "./ubuntu";
 import { openHelp } from "./help";
-import { listen } from "@tauri-apps/api/event";
+import { listen, TauriEvent } from "@tauri-apps/api/event";
 import { appSettings } from "./settings";
 import { openMenu } from "./menu";
 import { isMac, isMobile } from "./titlebar";
@@ -611,6 +612,11 @@ export function desktopTab(ctx: TabCtx): TabHandle {
 
   let handedOff = false;
   const close = () => {
+    feed.close();
+    cancelAnimationFrame(refreshFrame);
+    document.removeEventListener("visibilitychange", refresh);
+    canvas.removeEventListener("contextrestored", refresh);
+    unlistenResume?.then((u) => u());
     unlistenDrop.then((u) => u());
     if (handedOff) sid = null; // läuft im anderen Fenster weiter
     if (sid) void saveDesktopThumb(c, canvas);
@@ -640,7 +646,8 @@ export function desktopTab(ctx: TabCtx): TabHandle {
 
   // ---------- Bild vom Server ----------
   // Bilddaten ohne Kopie: `v` kann ein Ausschnitt eines grösseren Puffers sein, darum alles relativ zu `o`.
-  const onFrame = (v: DataView) => {
+  const feed = desktopFeed((message) => {
+    const v = asDataView(message);
     const [buf, o] = [v.buffer as ArrayBuffer, v.byteOffset];
     const text = () => new TextDecoder().decode(new Uint8Array(buf, o + 1, v.byteLength - 1));
     switch (v.getUint8(0)) {
@@ -659,8 +666,9 @@ export function desktopTab(ctx: TabCtx): TabHandle {
         break;
       }
       case 1:
-        canvas.width = v.getUint16(1);
-        canvas.height = v.getUint16(3);
+        // Dieselbe Grösse beim Fortsetzen darf das letzte Bild nicht löschen.
+        if (canvas.width !== v.getUint16(1)) canvas.width = v.getUint16(1);
+        if (canvas.height !== v.getUint16(3)) canvas.height = v.getUint16(3);
         canvas.style.visibility = "";
         layout();
         break;
@@ -687,7 +695,25 @@ export function desktopTab(ctx: TabCtx): TabHandle {
         break;
       }
     }
+  });
+
+  // WebKit und das native Fenster können dieselbe Rückkehr melden. Erst im
+  // sichtbaren Fenster und höchstens einmal pro Bild einen neuen Kanal anfordern.
+  let refreshFrame = 0;
+  const refresh = () => {
+    const id = sid;
+    if (!id || refreshFrame || document.visibilityState !== "visible") return;
+    refreshFrame = requestAnimationFrame(() => {
+      refreshFrame = 0;
+      if (sid !== id || document.visibilityState !== "visible") return;
+      void feed.refresh((channel) => api.desktopAttach(id, channel, true)).catch((e) => {
+        if (sid === id) hint(String(e));
+      });
+    });
   };
+  if (isMobile) document.addEventListener("visibilitychange", refresh);
+  const unlistenResume = isMobile ? win.listen(TauriEvent.WINDOW_RESUMED, refresh) : null;
+  canvas.addEventListener("contextrestored", refresh);
 
   /** Verständlicher Hinweis mitten in der Fläche: Überschrift, kurze Erklärung, Schritte, Hilfe. */
   const showHint = (h: Hint) => {
@@ -726,13 +752,13 @@ export function desktopTab(ctx: TabCtx): TabHandle {
         im.onload = () => g.drawImage(im, 0, 0);
         im.src = s.img;
       }
-      await api.desktopAttach(at.sid, onFrame);
+      await api.desktopAttach(at.sid, feed.open());
       handoffDone(at.token);
       return at.sid;
     }
-    if (!rdp) return api.vncOpen(c.id, trust, remember, onFrame);
+    if (!rdp) return api.vncOpen(c.id, trust, remember, feed.open());
     const [w, h] = mode === "fit" && wrap.clientWidth >= 100 ? wanted() : orientation === "portrait" ? [1080, 1920] : [1920, 1080];
-    return api.rdpOpen(c.id, trust, remember, Math.max(w, 640), Math.max(h, 480), onFrame);
+    return api.rdpOpen(c.id, trust, remember, Math.max(w, 640), Math.max(h, 480), feed.open());
   };
 
   const connect = async () => {
