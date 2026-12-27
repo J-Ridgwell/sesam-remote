@@ -5,6 +5,7 @@ const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) 
 // Ein gemeinsamer Dialog für alle Tabs. Erst wenn das Ergebnis erfasst und
 // aufgeräumt ist, darf die nächste Verbindung ihre eigene Frage stellen.
 interface Options {
+  verbatim?: boolean;
   alt?: string;
   detail?: string;
   check?: string;
@@ -20,7 +21,9 @@ function question(title: string, text: string, ok: string, cancel: string | null
     if (opts.signal?.aborted) return { v: null, all: false, value: "" };
     const dlg = byId<HTMLDialogElement>("ask");
     byId("ask-title").textContent = title;
-    byId("ask-text").textContent = text;
+    const message = byId("ask-text");
+    message.translate = !opts.verbatim;
+    message.textContent = text;
     byId("ask-ok").textContent = ok;
     byId("ask-ok").classList.toggle("danger", /löschen|entfernen|ersetzen/i.test(ok));
     byId("ask-cancel").hidden = cancel === null;
@@ -54,6 +57,10 @@ function question(title: string, text: string, ok: string, cancel: string | null
       const v = dlg.returnValue;
       return { v: v === "ok" || v === "alt" ? v : null, all: check.checked, value: v === "ok" ? input.value : "" };
     } finally {
+      if (opts.verbatim) {
+        message.textContent = "";
+        message.removeAttribute("translate");
+      }
       opts.signal?.removeEventListener("abort", dismiss);
       input.value = "";
       input.type = "text";
@@ -79,6 +86,11 @@ export async function ask(title: string, text: string, ok = "OK", cancel: string
 }
 
 export const tell = (title: string, text: string) => ask(title, text, "OK", null).then(() => {});
+
+/** Das angezeigte Passwort niemals übersetzen oder nach dem Schliessen im Dialog lassen. */
+export async function showPassword(title: string, password: string) {
+  return (await question(title, password, "Kopieren", "Schliessen", { verbatim: true })).v === "ok";
+}
 
 export async function askText(title: string, text: string, ok: string, value = "", signal?: AbortSignal) {
   const answer = await question(title, text, ok, "Abbrechen", { input: "text", value, signal });

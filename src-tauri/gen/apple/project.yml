@@ -1,8 +1,8 @@
 name: sesam-remote
 options:
   bundleIdPrefix: ch.sesam.remote
-  # Hauptsprache Deutsch, dazu Englisch (App Store zeigt beide)
-  developmentLanguage: de
+  # Englisch als Standardsprache wie bei der automatischen Sprachauswahl der Oberfläche.
+  developmentLanguage: en
   deploymentTarget:
     iOS: 16.0
 fileGroups: [../../src]
@@ -47,7 +47,7 @@ targets:
       path: sesam-remote_iOS/Info.plist
       properties:
         LSRequiresIPhoneOS: true
-        CFBundleLocalizations: [de, en]
+        CFBundleLocalizations: [en, de]
         UILaunchStoryboardName: LaunchScreen
         UIRequiredDeviceCapabilities: [arm64, metal]
         UISupportedInterfaceOrientations:
@@ -62,8 +62,9 @@ targets:
         # Ordner «Documents» der App in der Dateien-App zeigen (Downloads, Dateien zum Hochladen)
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
-        NSFaceIDUsageDescription: Sesam zeigt gespeicherte Passwörter erst nach deiner Bestätigung.
-        NSLocalNetworkUsageDescription: Sesam verbindet sich mit Rechnern in deinem Netzwerk (SSH, RDP, VNC und Dateien).
+        NSFaceIDUsageDescription: Sesam uses Face ID to confirm your identity before showing saved passwords.
+        NSLocalNetworkUsageDescription: Sesam connects to computers on your local network for SSH, RDP, VNC, and file transfers.
+        NSMicrophoneUsageDescription: Sesam shares your microphone with the remote computer when you enable it for an RDP connection.
         CFBundleShortVersionString: 0.1.0
         CFBundleVersion: "0.1.0"
     entitlements:

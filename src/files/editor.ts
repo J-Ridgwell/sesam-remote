@@ -1,6 +1,7 @@
 // Eingebauter Editor für Textdateien auf dem Server (auch iPad/iPhone): bearbeiten, vor dem Sichern die Änderungen
 // zeilenweise ansehen, dann hochladen. Für Konfigurationsdateien gedacht, nicht als ausgewachsene IDE.
 import { hunks, lineDiff } from "./diff";
+import { formatText, tr } from "../i18n";
 import { ask } from "../ui";
 
 /** Öffnet `text` zum Bearbeiten. `save` bekommt den neuen Text (gleiche Zeilenenden wie vorher) und lädt hoch. */
@@ -10,7 +11,7 @@ export function editText(title: string, text: string, save: (text: string) => Pr
   const dlg = document.createElement("dialog");
   dlg.className = "text-editor";
   dlg.setAttribute("aria-label", title);
-  const head = Object.assign(document.createElement("h2"), { textContent: title });
+  const head = Object.assign(document.createElement("h2"), { textContent: title, translate: false });
   const area = Object.assign(document.createElement("textarea"), { className: "mono", value: before, spellcheck: false, wrap: "off" });
   area.setAttribute("autocapitalize", "off");
   area.setAttribute("autocorrect", "off");
@@ -40,7 +41,7 @@ export function editText(title: string, text: string, save: (text: string) => Pr
     const d = lineDiff(before, area.value);
     const added = d.filter((l) => l.op === "+").length;
     const removed = d.filter((l) => l.op === "-").length;
-    note.textContent = `${added} Zeile(n) neu, ${removed} entfernt`;
+    note.textContent = formatText("{} Zeile(n) neu, {} entfernt", added, removed);
     diffView.replaceChildren(
       ...hunks(d).map((l) => {
         const row = document.createElement("span");
@@ -68,7 +69,7 @@ export function editText(title: string, text: string, save: (text: string) => Pr
           await save(crlf ? area.value.split("\n").join("\r\n") : area.value);
           finish();
         } catch (e) {
-          note.textContent = `Nicht gesichert: ${e}`;
+          note.textContent = formatText("Nicht gesichert: {}", tr(String(e)));
           ok.disabled = false;
         }
       } else showDiff(true);

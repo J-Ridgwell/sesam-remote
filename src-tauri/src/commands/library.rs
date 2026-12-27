@@ -270,12 +270,12 @@ pub(crate) fn local_contents(path: &LibraryPath) -> Result<backup::Contents, Str
 
 /// Verschlüsselte Sicherung von Bibliothek, Gruppen und Zugangsdaten samt Geheimnissen in eine Datei schreiben.
 #[tauri::command]
-pub(crate) async fn backup_export(window: tauri::WebviewWindow, path: State<'_, LibraryPath>, file: String, password: String) -> Result<String, String> {
+pub(crate) async fn backup_export(window: tauri::WebviewWindow, path: State<'_, LibraryPath>, file: String, password: String, english: Option<bool>) -> Result<String, String> {
     diag::add_secret(&password);
-    let _ = &window;
+    let _ = (&window, english);
     // Die Sicherung enthält alle Passwörter: dieselbe Bestätigung wie «Passwort anzeigen» (security-review-2026-11-11, S-07).
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    tauri::async_runtime::spawn_blocking(|| auth::authenticate("eine Sicherung mit allen Passwörtern erstellen"))
+    tauri::async_runtime::spawn_blocking(move || auth::authenticate(if english == Some(true) { "Create a backup that includes all saved passwords" } else { "eine Sicherung mit allen Passwörtern erstellen" }))
         .await
         .map_err(|e| e.to_string())??;
     // shortcut: Windows ohne eingerichtetes Hello und Linux ohne Bestätigung (sonst ginge keine Sicherung); mit
@@ -283,7 +283,7 @@ pub(crate) async fn backup_export(window: tauri::WebviewWindow, path: State<'_, 
     #[cfg(windows)]
     {
         let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
-        tauri::async_runtime::spawn_blocking(move || auth::hello(hwnd, "Sicherung mit allen Passwörtern erstellen")).await.map_err(|e| e.to_string())??;
+        tauri::async_runtime::spawn_blocking(move || auth::hello(hwnd, if english == Some(true) { "Create a backup that includes all saved passwords" } else { "Sicherung mit allen Passwörtern erstellen" })).await.map_err(|e| e.to_string())??;
     }
     let c = local_contents(&path)?;
     let text = backup::encrypt(&c, &password)?;

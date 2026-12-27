@@ -1,5 +1,5 @@
 import { dropFiles } from "./dropfiles";
-import { locale, tr } from "./i18n";
+import { formatText, lang, locale, tr } from "./i18n";
 import { askConflict, type Choice } from "./conflict";
 import { showPreview } from "./preview";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -21,6 +21,11 @@ import { el, fileKind, formatDate, formatSize, permText, type Pane, type Side, t
 export { formatSize };
 
 const EDIT_LIMIT = 1_000_000;
+
+// Dateinamen und Verbindungsnamen können selbst Wörter aus dem Wörterbuch sein.
+function transferName(label: string) {
+  return Object.assign(el("span", "transfer-name", label), { translate: false, title: label });
+}
 
 /** Dateien (SFTP) als Tab. */
 
@@ -83,7 +88,14 @@ const openPlaces = () =>
   transfers.setAttribute("aria-label", "Übertragungen");
   const transferHead = el("div", "transfers-head");
   const transferHint = el("span", "sub", "");
-  const hint = () => (transferHint.textContent = isPhone ? `Oben zwischen «iPhone» und «${c.name}» wechseln, auswählen, dann «Hochladen» oder «Herunterladen». Der Haus-Knopf öffnet die Orte aus «Dateien».` : isMobile ? `Links: Haus-Knopf öffnet die Orte, auch Ordner aus «Dateien» (iCloud Drive, ${onDevice}, USB, Server). Zwischen den Seiten ziehen oder doppeltippen.` : "Zwischen den Seiten ziehen, Dateien aus dem Explorer/Finder rechts ablegen, oder doppelklicken.");
+  transferHint.translate = false;
+  const hint = () => {
+    transferHint.textContent = isPhone
+      ? formatText("Oben zwischen «iPhone» und «{}» wechseln, auswählen, dann «Hochladen» oder «Herunterladen». Der Haus-Knopf öffnet die Orte aus «Dateien».", c.name)
+      : isMobile
+        ? formatText("Links: Haus-Knopf öffnet die Orte, auch Ordner aus «Dateien» (iCloud Drive, {}, USB, Server). Zwischen den Seiten ziehen oder doppeltippen.", tr(onDevice))
+        : tr("Zwischen den Seiten ziehen, Dateien aus dem Explorer/Finder rechts ablegen, oder doppelklicken.");
+  };
   hint();
   transferHead.append(el("h2", "", "Übertragungen"), transferHint);
   const transferList = el("div", "transfer-list");
@@ -103,6 +115,7 @@ const openPlaces = () =>
       const l = el("label", "", "");
       const i = Object.assign(document.createElement("input"), { type: "radio", name: group, checked: side === "remote" });
       i.onchange = () => (grid.dataset.show = side);
+      l.translate = false;
       l.append(i, label);
       sideSwitch.append(l);
     }
@@ -165,14 +178,13 @@ const openPlaces = () =>
   function makePane(side: Side, title: string, sep: string): Pane {
     const root = el("section", "pane");
     root.dataset.side = side;
-    root.setAttribute("aria-label", title);
     const head = el("div", "pane-head");
     const navButton = (icon: string, label: string, hint: string) => {
       const b = el("button", "plain nav") as HTMLButtonElement;
       b.type = "button";
       b.innerHTML = icon;
-      b.title = `${label} (${hint})`;
-      b.setAttribute("aria-label", label);
+      b.title = `${tr(label)} (${tr(hint)})`;
+      b.setAttribute("aria-label", tr(label));
       return b;
     };
     const back = navButton(ICON.back, "Zurück", "Alt+Links");
@@ -187,12 +199,17 @@ const openPlaces = () =>
     marks.type = "button";
     marks.title = "Lesezeichen";
     marks.setAttribute("aria-label", "Lesezeichen");
-    head.append(back, fwd, up, home, el("h2", "", title), pathEl, edit, marks, refresh);
+    const paneTitle = side === "remote" ? title : tr(title);
+    const heading = el("h2", "", paneTitle);
+    heading.id = `files-${ctx.id}-${side}`;
+    heading.translate = false;
+    root.setAttribute("aria-labelledby", heading.id);
+    head.append(back, fwd, up, home, heading, pathEl, edit, marks, refresh);
     const tools = el("div", "pane-tools");
     const filter = el("input", "pane-filter") as HTMLInputElement;
     filter.type = "search";
     filter.placeholder = "Filtern";
-    filter.setAttribute("aria-label", `${title} filtern`);
+    filter.setAttribute("aria-label", formatText("{} filtern", paneTitle));
     const hidden = el("label", "pane-hidden");
     const hiddenBox = Object.assign(document.createElement("input"), { type: "checkbox" });
     hidden.append(hiddenBox, document.createTextNode(" Versteckte Dateien"));
@@ -218,8 +235,8 @@ const openPlaces = () =>
       const b = el("button", `plain act ${cls}`) as HTMLButtonElement;
       b.type = "button";
       b.innerHTML = icon;
-      b.title = hint ? `${label} (${keyLabel(hint)})` : label;
-      b.setAttribute("aria-label", label);
+      b.title = hint ? `${tr(label)} (${tr(keyLabel(hint))})` : tr(label);
+      b.setAttribute("aria-label", tr(label));
       b.onclick = () => (root.focus({ preventScroll: true }), run());
       return b;
     };
@@ -237,7 +254,7 @@ const openPlaces = () =>
     tools.append(acts);
     const table = el("table");
     const thead = el("thead");
-    const tr = el("tr");
+    const headerRow = el("tr");
     const th = (key: SortKey, label: string, cls: string) => {
       const h = el("th", cls);
       const b = el("button", "sort", label) as HTMLButtonElement;
@@ -269,14 +286,14 @@ const openPlaces = () =>
       }
       return h;
     };
-    tr.append(th("name", "Name", ""), th("size", "Grösse", "size"), th("date", "Geändert", "date"));
+    headerRow.append(th("name", "Name", ""), th("size", "Grösse", "size"), th("date", "Geändert", "date"));
     // Mittelspalte des Vergleichs (rechter Rand der linken Liste)
     if (side === "local") {
       const st = el("th", "st", "");
       st.setAttribute("aria-label", "Vergleich");
-      tr.append(st);
+      headerRow.append(st);
     }
-    thead.append(tr);
+    thead.append(headerRow);
     const body = el("tbody");
     table.append(thead, body);
     const scroller = el("div", "pane-list");
@@ -608,8 +625,11 @@ const openPlaces = () =>
       if (!p.selected.has(name)) select(p, name, false);
       contextMenu(p, tr, at);
     };
-    if (e.perm != null) tr.title = `${e.name}
-Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
+    if (e.perm != null) {
+      const permissions = formatText("Rechte: {} ({})", permText(e.perm, e.dir), e.perm.toString(8).padStart(3, "0"));
+      tr.title = permissions;
+      td.title = `${e.name}\n${permissions}`;
+    }
     return tr;
   }
 
@@ -949,7 +969,7 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
       <form class="sheet" method="dialog">
         <h2 id="sync-title">Synchronisieren</h2>
         <div class="segmented sync-dir" role="radiogroup" aria-label="Richtung">
-          <label><input type="radio" name="dir" value="right" checked />→ nach <span class="to-name"></span></label>
+          <label><input type="radio" name="dir" value="right" checked />→ nach <span class="to-name" translate="no"></span></label>
           <label><input type="radio" name="dir" value="left" />← auf diesen Computer</label>
           <label><input type="radio" name="dir" value="both" />⇄ beide Richtungen</label>
         </div>
@@ -968,16 +988,21 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
     const show = () => {
       const js = jobs(dir);
       const replaced = js.filter((r) => r.l && r.r).length;
-      count.textContent = js.length ? `${js.length} Element(e)${replaced ? `, davon ${replaced} ersetzt (ältere Fassung)` : ""}:` : "Nichts zu übertragen – in dieser Richtung ist alles aktuell.";
+      count.textContent = !js.length
+        ? tr("Nichts zu übertragen – in dieser Richtung ist alles aktuell.")
+        : replaced
+          ? formatText("{} Element(e){}:", js.length, formatText(", davon {} ersetzt (ältere Fassung)", replaced))
+          : formatText("{} Element(e):", js.length);
       list.replaceChildren(
         ...js.slice(0, 200).map((r) => {
-          const li = el("li", "", `${rowState(r) === "toRight" ? "→" : "←"} ${r.rel}${r.l?.dir || r.r?.dir ? "/" : ""}${r.l && r.r ? " (ersetzt)" : ""}`);
+          const li = el("li", "", `${rowState(r) === "toRight" ? "→" : "←"} ${r.rel}${r.l?.dir || r.r?.dir ? "/" : ""}${r.l && r.r ? ` ${tr("(ersetzt)")}` : ""}`);
+          li.translate = false;
           return li;
         }),
         ...(js.length > 200 ? [el("li", "more", `… und ${js.length - 200} weitere`)] : []),
       );
       go.disabled = !js.length;
-      go.textContent = js.length ? `${js.length} übertragen` : "Übertragen";
+      go.textContent = js.length ? formatText("{} übertragen", js.length) : tr("Übertragen");
     };
     for (const r of dlg.querySelectorAll<HTMLInputElement>("input[name=dir]")) r.onchange = () => ((dir = r.value as Dir), show());
     show();
@@ -1085,7 +1110,7 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
       const op = (pw?: string) => api.sftpSudoOp(s, "backup", target, slot, pw);
       if (!admin && !(await ask("Alte Fassung mit sudo sichern?", `Dein Benutzer darf «${name}» nicht in den Papierkorb verschieben. Sesam kopiert die alte Fassung mit sudo dorthin (Besitzer und Rechte werden gemerkt) und ersetzt sie dann.`, "Mit sudo sichern"))) return false;
       if (!(await withSudo("Alte Fassung sichern", (_, pw) => op(pw), true))) return false;
-      undoRow(`↺ ${name} (ersetzt)`, `${slot}/${name}`, target, true);
+      undoRow(`↺ ${name} ${tr("(ersetzt)")}`, `${slot}/${name}`, target, true);
       return true;
     } catch (e) {
       return ask("Alte Fassung nicht gesichert", `${e}\n\n«${name}» trotzdem ersetzen, ohne Rückgängig?`, "Ersetzen");
@@ -1162,7 +1187,7 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
         try {
           const trashed = await api.sftpTrash(session, target);
           if (sid !== session) return;
-          undoRow(`↺ ${name} (ersetzt)`, trashed, target);
+          undoRow(`↺ ${name} ${tr("(ersetzt)")}`, trashed, target);
           go();
         } catch (e) {
           if (sid !== session) return;
@@ -1176,14 +1201,15 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
     row.dataset.batch = String(batch.id);
     active++;
     batch.n++;
-    batch[upload ? "up" : "down"]++;
-    const label = el("span", "transfer-name", `${upload ? "↑" : "↓"} ${name} → ${upload ? c.name : localName}${replace ? " (ersetzt)" : ""}`);
+    const label = transferName(`${upload ? "↑" : "↓"} ${name} → ${upload ? c.name : tr(localName)}${replace ? ` ${tr("(ersetzt)")}` : ""}`);
     const bar = el("progress");
     bar.max = 1;
     bar.value = 0;
-    bar.setAttribute("aria-label", `Fortschritt ${name}`);
-    const state = el("span", "transfer-state", "Startet …");
-    const cancel = el("button", "plain", "Abbrechen");
+    bar.translate = false;
+    bar.setAttribute("aria-label", formatText("Fortschritt {}", name));
+    const state = el("span", "transfer-state", tr("Startet …"));
+    state.translate = false;
+    const cancel = el("button", "plain", tr("Abbrechen"));
     cancel.type = "button";
     // Pause: die Übertragung bleibt an ihrer Stelle stehen und läuft mit «Weiter» dort fort.
     const pause = el("button", "plain", "Pause") as HTMLButtonElement;
@@ -1194,8 +1220,8 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
       if (!tid) return;
       paused = !paused;
       api.transferPause(tid, paused).catch(() => {});
-      pause.textContent = paused ? "Weiter" : "Pause";
-      if (paused) state.textContent = "Pausiert";
+      pause.textContent = paused ? (lang === "de" ? "Weiter" : tr("Übertragung fortsetzen")) : tr("Pause");
+      state.textContent = paused ? tr("Pausiert") : tr("Übertrage …");
       row.classList.toggle("paused", paused);
     };
     const btns = el("span", "transfer-btns");
@@ -1208,10 +1234,11 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
       cancel.hidden = true;
       pause.hidden = true;
       row.classList.toggle("ok", ok);
-      if (!ok) {
+      if (ok) batch[upload ? "up" : "down"]++;
+      else {
         batch.fail++;
         // Wiederholen: dieselbe Übertragung neu starten (Ersetzen bleibt Ersetzen).
-        const again = el("button", "plain", "Wiederholen") as HTMLButtonElement;
+        const again = el("button", "plain", tr("Wiederholen")) as HTMLButtonElement;
         again.type = "button";
         again.onclick = () => (row.remove(), start(upload, src, destDir, name, replace, then, backup));
         row.append(again);
@@ -1229,20 +1256,23 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
           if (lastAt) speed = speed * 0.7 + (((p.done - lastDone) / Math.max(1, now - lastAt)) * 1000) * 0.3;
           [lastAt, lastDone] = [now, p.done];
           const rest = speed > 0 ? Math.round((p.total - p.done) / speed) : 0;
-          state.textContent = `${formatSize(p.done)} von ${formatSize(p.total)} · ${formatSize(speed)}/s${rest ? ` · noch ${rest < 60 ? `${rest} s` : `${Math.round(rest / 60)} min`}` : ""}`;
+          const progress = formatText("{} von {} · {}/s", formatSize(p.done), formatSize(p.total), formatSize(speed));
+          const remaining = rest > 0 ? formatText("· noch {}", rest < 60 ? `${rest} s` : `${Math.round(rest / 60)} min`) : "";
+          state.textContent = remaining ? `${progress} ${remaining}` : progress;
         } else if (p.state === "done") {
           bar.value = 1;
-          finish("Fertig", true);
+          finish(tr("Fertig"), true);
           // FTP: die alte Fassung hat der Server-Teil selbst in den Papierkorb gelegt.
-          if (p.trashed) undoRow(`↺ ${name} (ersetzt)`, p.trashed, p.target, false, true);
+          if (p.trashed) undoRow(`↺ ${name} ${tr("(ersetzt)")}`, p.trashed, p.target, false, true);
           if (then) return then();
           const to = upload ? panes.remote : panes.local;
           if (comparing) refreshCompareSoon();
           else if (to.listing?.path === destDir) load(to, destDir);
         } else {
-          finish(`Fehler: ${p.error}`);
+          const error = tr(p.error);
+          finish(formatText("Fehler: {}", error));
           state.classList.add("error");
-          state.title = p.error;
+          state.title = error;
           // Keine Rechte (z. B. Hochladen nach /opt, Herunterladen aus /root): mit sudo anbieten.
           if (!ftp && !then && DENIED.test(p.error)) {
             const again = el("button", "plain", "Mit Administratorrechten wiederholen");
@@ -1252,7 +1282,7 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
           }
         }
       },
-      () => finish("Abgebrochen"),
+      () => finish(tr("Abgebrochen")),
     );
     cancel.onclick = transfer.cancel;
   }
@@ -1266,9 +1296,12 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
     batch = { id: b.id + 1, n: 0, up: 0, down: 0, fail: 0 };
     if (b.n < 2) return;
     const rows = [...transferList.querySelectorAll<HTMLElement>(`.transfer.ok[data-batch="${b.id}"]`)];
-    const parts = [b.up && `${b.up} hochgeladen`, b.down && `${b.down} heruntergeladen`].filter(Boolean).join(", ");
+    const parts = [b.up && formatText("{} hochgeladen", b.up), b.down && formatText("{} heruntergeladen", b.down)].filter(Boolean).join(", ");
     const sum = el("div", "transfer transfer-sum");
-    const text = el("span", "transfer-name", `✓ ${b.n - b.fail} von ${b.n} ${b.n === 1 ? "Element" : "Elementen"} fertig (${parts})${b.fail ? ` · ${b.fail} mit Fehler` : ""}`);
+    const complete = parts
+      ? formatText("{} von {} Elementen fertig ({})", b.n - b.fail, b.n, parts)
+      : formatText("{} von {} Elementen fertig", 0, b.n);
+    const text = transferName(b.fail ? `${complete} ${formatText("· {} mit Fehler", b.fail)}` : `✓ ${complete}`);
     const toggle = el("button", "plain", "Details") as HTMLButtonElement;
     toggle.type = "button";
     toggle.onclick = () => {
@@ -1343,10 +1376,10 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
       if (current !== generation) return;
       status.textContent = "";
       const row = el("div", "transfer");
-      const st = el("span", "transfer-state", "Sichern lädt hoch");
+      const st = el("span", "transfer-state", tr("Sichern lädt hoch"));
       const stop = el("button", "plain", "Beenden") as HTMLButtonElement;
       stop.type = "button";
-      row.append(el("span", "transfer-name", `✎ ${e.name} wird bearbeitet`), el("span"), st, stop);
+      row.append(transferName(formatText("✎ {} wird bearbeitet", e.name)), el("span"), st, stop);
       transferList.prepend(row);
       let busy = false;
       const t = window.setInterval(async () => {
@@ -1609,7 +1642,7 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
       );
       if (remote) items.push({ value: "chmod", label: ftp ? "Rechte ändern …" : "Berechtigungen …", icon: ICON.permissions, disabled: !one || scp });
       if (!e.dir) items.push({ value: "preview", label: "Vorschau", icon: ICON.eye, shortcut: "Leertaste", disabled: !one });
-      if (!e.dir && remote) items.push({ value: "editor", label: "In Sesam bearbeiten", icon: ICON.rename, disabled: !one || !sid || e.size > EDIT_LIMIT });
+      if (!e.dir && remote) items.push({ value: "editor", label: tr("In Sesam bearbeiten"), icon: ICON.rename, disabled: !one || !sid || e.size > EDIT_LIMIT });
       if (!e.dir && remote && !isMobile) items.push({ value: "edit", label: "Bearbeiten (Standardprogramm)", icon: ICON.rename, disabled: !one || !sid });
       if (e.dir) items.push({ value: "size", label: "Grösse berechnen", icon: ICON.folder });
       items.push({ value: "copy", label: "Pfad kopieren", icon: ICON.copy });
@@ -1664,12 +1697,15 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
   /** `local`: FTP – die alte Fassung liegt auf diesem Computer (nie auf dem Server, dort wäre sie oft per Web abrufbar). */
   function undoRow(label: string, trashed: string, original: string, sudo = false, local = false) {
     const row = el("div", "transfer");
-    const name = el("span", "transfer-name", label);
-    const state = el("span", "transfer-state", local ? `gesichert auf diesem Computer (${trashDays()} Tage)` : `im Papierkorb auf ${c.name} (${trashDays()} Tage)`);
+    const name = transferName(label);
+    const state = el("span", "transfer-state", local
+      ? formatText("gesichert auf diesem Computer ({} Tage)", trashDays())
+      : formatText("im Papierkorb auf {} ({} Tage)", c.name, trashDays()));
+    state.translate = false;
     state.title = trashed;
-    const btn = el("button", "plain", "Rückgängig");
+    const btn = el("button", "plain", tr("Rückgängig"));
     btn.type = "button";
-    btn.title = `Rückgängig (${navigator.userAgent.includes("Mac") ? "⌘Z" : "Strg+Z"})`;
+    btn.title = formatText("Rückgängig ({})", navigator.userAgent.includes("Mac") ? "⌘Z" : tr("Strg+Z"));
     const entry = { trashed, original, label, row, sudo, local };
     btn.onclick = () => void undo(entry);
     row.append(name, el("span"), state, btn);
@@ -1688,9 +1724,9 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
         const dir = entry.original.slice(0, entry.original.lastIndexOf("/")) || "/";
         undoStack.splice(undoStack.indexOf(entry), 1);
         entry.row.querySelector("button")?.remove();
-        entry.row.querySelector(".transfer-state")!.textContent = "wird zurückgeholt …";
+        entry.row.querySelector(".transfer-state")!.textContent = tr("wird zurückgeholt …");
         start(true, entry.trashed, dir, entry.original.split("/").pop()!, true, () => {
-          entry.row.querySelector(".transfer-state")!.textContent = "zurückgeholt";
+          entry.row.querySelector(".transfer-state")!.textContent = tr("zurückgeholt");
           if (panes.remote.listing?.path === dir) load(panes.remote, dir);
         }, false);
         return;
@@ -1700,7 +1736,7 @@ Rechte: ${permText(e.perm, e.dir)} (${e.perm.toString(8).padStart(3, "0")})`;
       } else await api.sftpRestore(s, entry.trashed, entry.original);
       undoStack.splice(undoStack.indexOf(entry), 1);
       entry.row.querySelector("button")?.remove();
-      entry.row.querySelector(".transfer-state")!.textContent = "zurückgeholt";
+      entry.row.querySelector(".transfer-state")!.textContent = tr("zurückgeholt");
       if (panes.remote.listing) await load(panes.remote, panes.remote.listing.path);
     } catch (e) {
       tell("Nicht zurückgeholt", `${e}\n\nDie Fassung liegt weiter unter ${entry.trashed}.`);

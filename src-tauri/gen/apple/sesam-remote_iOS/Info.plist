@@ -6,8 +6,8 @@
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleLocalizations</key>
 	<array>
-		<string>de</string>
 		<string>en</string>
+		<string>de</string>
 	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
@@ -30,9 +30,9 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Sesam zeigt gespeicherte Passwörter erst nach deiner Bestätigung.</string>
+	<string>Sesam uses Face ID to confirm your identity before showing saved passwords.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Sesam verbindet sich mit Rechnern in deinem Netzwerk (SSH, RDP, VNC und Dateien).</string>
+	<string>Sesam connects to computers on your local network for SSH, RDP, VNC, and file transfers.</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>UILaunchStoryboardName</key>
@@ -68,6 +68,6 @@
 	</array>
 	<!-- Text der Abfrage «Mikrofon» (RDP: Mikrofon weitergeben, src-tauri/src/rdpmic.rs) -->
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Sesam gibt das Mikrofon an den entfernten Rechner weiter, wenn du es für eine RDP-Verbindung einschaltest.</string>
+	<string>Sesam shares your microphone with the remote computer when you enable it for an RDP connection.</string>
 </dict>
 </plist>

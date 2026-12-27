@@ -30,7 +30,7 @@ export const locale = lang === "en" ? "en-US" : "de-CH";
 
 const norm = (s: string) => s.replace(/\s+/g, " ").trim();
 const exact = new Map<string, string>();
-const patterns: [RegExp, string[]][] = [];
+const patterns: [RegExp, string[], string][] = [];
 for (const [de, en] of Object.entries(EN as Record<string, string>)) {
   if (!de.includes("{}")) exact.set(norm(de), en);
   else {
@@ -39,13 +39,26 @@ for (const [de, en] of Object.entries(EN as Record<string, string>)) {
     // Englische Vorlage in Stücke: Text, dann Index des eingesetzten Werts ({} der Reihe nach oder {n})
     let i = 0;
     const out = en.split(/(\{\d*\})/).map((p) => (/^\{\d*\}$/.test(p) ? String(p === "{}" ? i++ : Number(p.slice(1, -1))) + "\u0000" : p));
-    patterns.push([re, out]);
+    // Ein fester Teil muss vorkommen. So testen wir bei häufig wechselnden
+    // Anzeigen (Bildrate, Übertragung) nicht hunderte reguläre Ausdrücke.
+    patterns.push([re, out, parts.reduce((a, b) => a.length >= b.length ? a : b)]);
   }
 }
 patterns.sort((a, b) => b[0].source.length - a[0].source.length); // genauere Vorlagen zuerst
 
 /** Ursprünglicher (deutscher) Text eines Elements, auch wenn es übersetzt angezeigt wird. */
 export const deText = (el: HTMLElement) => el.dataset.de ?? el.textContent!.trim();
+
+/** Zuerst die Vorlage übersetzen, erst danach Nutzerdaten unverändert einsetzen.
+ *  Das Ergebnis für Namen und Pfade in ein Element mit translate="no" schreiben. */
+export function formatText(template: string, ...values: (string | number)[]): string {
+  const text = lang === "en" ? (EN as Record<string, string>)[template] ?? template : template;
+  let next = 0;
+  return text.replace(/\{(\d*)\}/g, (placeholder, index: string) => {
+    const value = values[index === "" ? next++ : Number(index)];
+    return value === undefined ? placeholder : String(value);
+  });
+}
 
 /** Einen Text übersetzen (auf Deutsch unverändert). Für Stellen ausserhalb des DOM, z. B. Dateidialoge des Systems. */
 export function tr(s: string): string {
@@ -65,16 +78,17 @@ export function tr(s: string): string {
   return s;
 }
 function fromPattern(key: string): string | undefined {
-  for (const [re, out] of patterns) {
+  for (const [re, out, literal] of patterns) {
+    if (!key.includes(literal)) continue;
     const m = re.exec(key);
     if (m) return out.map((p) => (p.endsWith("\u0000") ? tr(m[Number(p.slice(0, -1)) + 1] ?? "") : p)).join("");
   }
 }
 
-const ATTRS = ["title", "aria-label", "placeholder", "alt"];
+const ATTRS = ["title", "aria-label", "aria-description", "placeholder", "alt"];
 // Nutzerdaten: Terminal, Namen und Adressen von Verbindungen, Datei- und Ordnernamen, Pfade
 const SKIP = "[translate=no], .xterm, .terminal, script, style, code, pre, textarea, [contenteditable], .card-name, .card-sub, td.name, .mono, .detail-title, .crumb, .tab-label";
-function translateNode(n: Node) {
+function translateNode(n: Node, attribute?: string | null) {
   if (n.nodeType === Node.TEXT_NODE) {
     const p = n.parentElement;
     if (!p || p.closest(SKIP)) return;
@@ -86,14 +100,14 @@ function translateNode(n: Node) {
     n.nodeValue = t;
   } else if (n instanceof Element) {
     if (n.closest(SKIP) && !n.matches("textarea, input")) return;
-    for (const a of ATTRS) {
+    for (const a of attribute ? [attribute] : ATTRS) {
       const v = n.getAttribute(a);
       if (v) {
         const t = tr(v);
         if (t !== v) n.setAttribute(a, t);
       }
     }
-    if (n.matches("textarea, input")) return;
+    if (attribute || n.matches("textarea, input")) return;
     for (const c of n.childNodes) translateNode(c);
   }
 }
@@ -107,8 +121,8 @@ if (lang === "en") {
     new MutationObserver((list) => {
       for (const m of list) {
         if (m.type === "characterData") translateNode(m.target);
-        else if (m.type === "attributes") translateNode(m.target);
-        else m.addedNodes.forEach(translateNode);
+        else if (m.type === "attributes") translateNode(m.target, m.attributeName);
+        else m.addedNodes.forEach(n => translateNode(n));
       }
     }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ATTRS });
   };

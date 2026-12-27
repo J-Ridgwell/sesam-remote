@@ -1,5 +1,6 @@
 /** Befehlspalette (Strg+Umschalt+P, macOS ⌘⇧P): Verbindungen öffnen und Aktionen ausführen, per Tastatur filterbar. */
 import type { Connection } from "./api";
+import { formatText, tr } from "./i18n";
 
 export interface Command {
   label: string;
@@ -7,6 +8,8 @@ export interface Command {
   hint?: string;
   /** Weitere Suchbegriffe. */
   keywords?: string;
+  /** Bereits lokalisierte Beschriftung mit unveränderten Nutzerdaten. */
+  localized?: boolean;
   run: () => void;
 }
 
@@ -33,11 +36,11 @@ export function initPalette(commands: () => Command[], tabSource?: () => Command
   const input = dlg.querySelector("input")!;
   const list = dlg.querySelector("ul")!;
   let shown: Command[] = [];
-  let source = commands;
+  let source: Command[] = [];
   let sel = 0;
   const draw = () => {
     const q = input.value.trim();
-    shown = source()
+    shown = source
       .map((c) => [c, score(c, q)] as const)
       .filter(([, s]) => s > 0)
       .sort((a, b) => b[1] - a[1])
@@ -47,6 +50,7 @@ export function initPalette(commands: () => Command[], tabSource?: () => Command
     list.replaceChildren(
       ...shown.map((c, i) => {
         const li = document.createElement("li");
+        li.translate = false;
         li.setAttribute("role", "option");
         li.setAttribute("aria-selected", String(i === sel));
         li.id = `palette-${i}`;
@@ -82,7 +86,14 @@ export function initPalette(commands: () => Command[], tabSource?: () => Command
   /** Ohne Angabe alle Befehle; sonst nur `only` (z. B. «Alle Tabs») mit eigenem Platzhalter. */
   const open = (only?: () => Command[], placeholder = "Verbindung oder Befehl suchen …") => {
     if (document.querySelector("dialog[open]")) return;
-    source = only ?? commands;
+    // Nur einmal beim Öffnen übersetzen. Suche und Anzeige verwenden dieselben
+    // Begriffe, auch bei Tastatursteuerung und ohne nachträgliche DOM-Übersetzung.
+    source = (only ?? commands)().map(c => ({
+      ...c,
+      label: c.localized ? c.label : tr(c.label),
+      hint: c.hint && !c.localized ? tr(c.hint) : c.hint,
+      keywords: c.keywords ? tr(c.keywords) : "",
+    }));
     input.placeholder = placeholder;
     input.value = "";
     sel = 0;
@@ -106,9 +117,9 @@ export function initPalette(commands: () => Command[], tabSource?: () => Command
 export function connectionCommands(c: Connection, open: (c: Connection, view: "desktop" | "shell" | "files") => void, has: { desktop: boolean; files: boolean }): Command[] {
   const out: Command[] = [];
   const hint = c.address;
-  if (has.desktop) out.push({ label: `${c.name}: Desktop öffnen`, hint, keywords: `${c.group} rdp vnc`, run: () => open(c, "desktop") });
-  if (c.sshPort) out.push({ label: `${c.name}: Shell öffnen`, hint, keywords: `${c.group} ssh terminal`, run: () => open(c, "shell") });
-  if (has.files) out.push({ label: `${c.name}: Dateien öffnen`, hint, keywords: `${c.group} sftp ftp`, run: () => open(c, "files") });
+  if (has.desktop) out.push({ localized: true, label: formatText("{}: Desktop öffnen", c.name), hint, keywords: `${c.group} rdp vnc`, run: () => open(c, "desktop") });
+  if (c.sshPort) out.push({ localized: true, label: formatText("{}: Shell öffnen", c.name), hint, keywords: `${c.group} ssh terminal`, run: () => open(c, "shell") });
+  if (has.files) out.push({ localized: true, label: formatText("{}: Dateien öffnen", c.name), hint, keywords: `${c.group} sftp ftp`, run: () => open(c, "files") });
   return out;
 }
 

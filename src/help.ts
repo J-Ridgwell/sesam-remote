@@ -1,33 +1,23 @@
 import { api } from "./api";
-import { marked } from "marked";
+import { lang, tr } from "./i18n";
+import { tell } from "./ui";
 import { downloadScript } from "./setup";
 import { isMobile } from "./titlebar";
 import { LINKS, openLink } from "./settings";
 import { visibleSession } from "./tabs";
 import { desktopProtocol, filesProtocol, type Connection } from "./api";
-import vnc from "../docs/hilfe/vnc.md?raw";
-import wayvnc from "../docs/hilfe/wayvnc.md?raw";
-import macos from "../docs/hilfe/macos.md?raw";
-import rdpGnome from "../docs/hilfe/rdp-gnome.md?raw";
-import rdpWindows from "../docs/hilfe/rdp-windows.md?raw";
-import rdpXrdp from "../docs/hilfe/rdp-xrdp.md?raw";
-import ssh from "../docs/hilfe/ssh.md?raw";
-import ftp from "../docs/hilfe/ftp.md?raw";
-import creds from "../docs/hilfe/zugangsdaten.md?raw";
-import komfort from "../docs/hilfe/komfort.md?raw";
-
 /** Anleitungen aus docs/hilfe; die IDs nutzt auch das Menü «Hilfe» (lib.rs). */
 export const topics = [
-  { id: "zugangsdaten", title: "Welche Zugangsdaten?", md: creds },
-  { id: "rdp-gnome", title: "RDP mit GNOME (Ubuntu)", md: rdpGnome },
-  { id: "rdp-windows", title: "RDP mit Windows", md: rdpWindows },
-  { id: "rdp-xrdp", title: "RDP mit xrdp (Linux)", md: rdpXrdp },
-  { id: "vnc", title: "VNC allgemein", md: vnc },
-  { id: "wayvnc", title: "wayvnc (wlroots)", md: wayvnc },
-  { id: "macos", title: "macOS-Bildschirmfreigabe", md: macos },
-  { id: "ssh", title: "SSH und SFTP", md: ssh },
-  { id: "ftp", title: "FTP und FTPS", md: ftp },
-  { id: "komfort", title: "Komfortfunktionen", md: komfort },
+  { id: "zugangsdaten", title: "Welche Zugangsdaten?" },
+  { id: "rdp-gnome", title: "RDP mit GNOME (Ubuntu)" },
+  { id: "rdp-windows", title: "RDP mit Windows" },
+  { id: "rdp-xrdp", title: "RDP mit xrdp (Linux)" },
+  { id: "vnc", title: "VNC allgemein" },
+  { id: "wayvnc", title: "wayvnc (wlroots)" },
+  { id: "macos", title: "macOS-Bildschirmfreigabe" },
+  { id: "ssh", title: "SSH und SFTP" },
+  { id: "ftp", title: "FTP und FTPS" },
+  { id: "komfort", title: "Komfortfunktionen" },
 ] as const;
 
 export type TopicId = (typeof topics)[number]["id"];
@@ -48,26 +38,41 @@ export function topicFor(c: Connection | null, kind?: string): TopicId {
   return c.os === "macos" ? "macos" : "vnc";
 }
 
+// Marked und die Anleitungen erst laden, wenn die Hilfe geöffnet wird. Die
+// Dateien gehören zum App-Bundle und sind auch ohne Internet verfügbar.
+const guides = import.meta.glob<string>("../docs/{hilfe,help}/*.md", { query: "?raw", import: "default" });
+const loadGuides = () => Promise.all(topics.map(async t => {
+  const load = guides[`../docs/${lang === "en" ? "help" : "hilfe"}/${t.id}.md`];
+  return { ...t, title: tr(t.title), md: await load() };
+}));
+let opening = 0;
+
 /** `id` leer: die Anleitung zur Lage (Menü «Hilfe zu dieser Ansicht», ☰ › Hilfe). */
-export function openHelp(id: string) {
+export async function openHelp(id: string) {
+  const attempt = ++opening;
+  const loaded = await Promise.all([import("marked"), loadGuides()]).catch(() => null);
+  if (opening !== attempt) return;
+  if (!loaded) return tell("Hilfe", "Anleitungen konnten nicht geladen werden.");
+  const [{ marked }, localized] = loaded;
   const here = visibleSession();
   if (!id) id = topicFor(here?.conn ?? null, here?.kind);
   const dlg = document.getElementById("help") as HTMLDialogElement;
   const nav = document.getElementById("help-nav")!;
   const body = document.getElementById("help-body")!;
+  body.translate = false; // Anleitungen sind schon übersetzt, Code und Dateinamen bleiben unverändert.
   const show = (tid: string) => {
-    const t = topics.find((x) => x.id === tid) ?? topics[0];
+    const t = localized.find((x) => x.id === tid) ?? localized[0];
     // Eigene, mitgelieferte Inhalte: als HTML einsetzen ist hier sicher.
     body.innerHTML = marked.parse(t.md, { async: false });
     for (const pre of body.querySelectorAll("pre")) {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "copy";
-      b.textContent = "Kopieren";
+      b.textContent = tr("Kopieren");
       b.onclick = async () => {
         await api.clipWrite(pre.querySelector("code")?.textContent?.trimEnd() ?? "");
-        b.textContent = "Kopiert";
-        setTimeout(() => (b.textContent = "Kopieren"), 1500);
+        b.textContent = tr("Kopiert");
+        setTimeout(() => (b.textContent = tr("Kopieren")), 1500);
       };
       pre.append(b);
     }
@@ -76,11 +81,11 @@ export function openHelp(id: string) {
       // Setup-Script direkt aus der Hilfe
       const box = document.createElement("div");
       box.className = "help-actions";
-      const dl = Object.assign(document.createElement("button"), { type: "button", className: "primary", textContent: "Setup-Script herunterladen …" });
+      const dl = Object.assign(document.createElement("button"), { type: "button", className: "primary", textContent: tr("Setup-Script herunterladen …") });
       dl.onclick = () => downloadScript();
       const note = Object.assign(document.createElement("p"), {
         className: "note",
-        textContent: "Oder: Verbindung mit SSH auswählen und in der Detailspalte «RDP auf Zielrechner einrichten …» wählen.",
+        textContent: tr("Oder: Verbindung mit SSH auswählen und in der Detailspalte «RDP auf Zielrechner einrichten …» wählen."),
       });
       box.append(dl, note);
       body.firstElementChild?.after(box);
@@ -92,14 +97,14 @@ export function openHelp(id: string) {
     ...GROUPS.flatMap((g) => [
       Object.assign(document.createElement("h3"), { className: "nav-header nav-head", textContent: g.title }),
       ...g.ids.map((tid) => {
-        const t = topics.find((x) => x.id === tid)!;
+        const t = localized.find((x) => x.id === tid)!;
         const b = document.createElement("button");
         b.type = "button";
         b.className = "nav-item";
         b.dataset.id = t.id;
         b.textContent = t.title;
         // Kleiner Hinweis, welche Anleitung zur offenen Sitzung gehört.
-        if (t.id === hereId) b.append(Object.assign(document.createElement("small"), { className: "nav-here", textContent: here!.conn.name }));
+        if (t.id === hereId) b.append(Object.assign(document.createElement("small"), { className: "nav-here", translate: false, textContent: here!.conn.name }));
         b.onclick = () => (show(t.id), b.focus({ preventScroll: true }));
         return b;
       }),
@@ -112,7 +117,7 @@ export function openHelp(id: string) {
     const q = search.value.trim().toLowerCase();
     let first: string | null = null;
     for (const b of nav.querySelectorAll<HTMLButtonElement>("button.nav-item")) {
-      const t = topics.find((x) => x.id === b.dataset.id)!;
+      const t = localized.find((x) => x.id === b.dataset.id)!;
       b.hidden = !!q && !`${t.title}\n${t.md}`.toLowerCase().includes(q);
       if (!b.hidden) first ??= t.id;
     }
@@ -123,12 +128,13 @@ export function openHelp(id: string) {
       while (n && !n.classList.contains("nav-head")) (any ||= !(n as HTMLElement).hidden), (n = n.nextElementSibling);
       h.hidden = !any;
     }
-    if (q && first) show(first);
+    if (!first) body.textContent = tr("Keine passende Anleitung gefunden.");
+    else show(q ? first : id);
   };
   nav.prepend(search);
   document.getElementById("help-faq")!.onclick = () => openLink(LINKS.faq);
   document.getElementById("help-privacy")!.onclick = () => openLink(LINKS.privacy);
-  document.getElementById("help-issue")!.onclick = () => openLink(LINKS.issue(`Hilfe: ${body.querySelector("h1")?.textContent ?? ""}`));
+  document.getElementById("help-issue")!.onclick = () => openLink(LINKS.issue(`${tr("Hilfe")}: ${body.querySelector("h1")?.textContent ?? ""}`));
   show(id);
   if (!dlg.open) {
     dlg.showModal();

@@ -1,5 +1,6 @@
 // Dialog «Berechtigungen» der Serverseite: Rechte als Häkchen oder Zahl, Besitzer, rekursiv.
 import type { Entry } from "../api";
+import { tr } from "../i18n";
 
 /** Fragt neue Rechte ab; `null` bei Abbrechen. `start` sind die bisherigen Rechte. */
 export async function askPerms(path: string, e: Entry, owner: string) {
@@ -42,7 +43,7 @@ export async function askPerms(path: string, e: Entry, owner: string) {
     dlg.querySelector<HTMLButtonElement>(".perms-cancel")!.onclick = () => dlg.close();
     f.onsubmit = (ev) => {
       ev.preventDefault();
-      if (!/^[0-7]{3,4}$/.test(octal.value)) return octal.setCustomValidity("Drei oder vier Ziffern von 0 bis 7, z. B. 644"), f.reportValidity(), octal.setCustomValidity("");
+      if (!/^[0-7]{3,4}$/.test(octal.value)) return octal.setCustomValidity(tr("Drei oder vier Ziffern von 0 bis 7, z. B. 644")), f.reportValidity(), octal.setCustomValidity("");
       resolve(true);
       dlg.close();
     };

@@ -1,4 +1,5 @@
 import { invoke, Channel } from "@tauri-apps/api/core";
+import { lang } from "./i18n";
 
 export interface Connection {
   id: string;
@@ -187,9 +188,9 @@ export const api = {
   credGenerateKey: (id: string) => invoke<string>("cred_generate_key", { id }),
   credPublicKey: (id: string) => invoke<string>("cred_public_key", { id }),
   credInstallKey: (id: string, connection: string, trust: string | null) => invoke<string>("cred_install_key", { id, connection, trust }),
-  credReveal: (id: string) => invoke<string>("cred_reveal", { id }),
+  credReveal: (id: string) => invoke<string>("cred_reveal", { id, english: lang === "en" }),
   credTest: (connection: string, credential: string, trust: string | null) => invoke<string>("cred_test", { connection, credential, trust }),
-  backupExport: (file: string, password: string) => invoke<string>("backup_export", { file, password }),
+  backupExport: (file: string, password: string) => invoke<string>("backup_export", { file, password, english: lang === "en" }),
   backupPreview: (file: string, password: string) =>
     invoke<{ newConnections: string[]; knownConnections: string[]; newCredentials: string[]; knownCredentials: string[]; withForwards: string[]; withSharedFolder: string[] }>("backup_preview", { file, password }),
   backupImport: (file: string, password: string) => invoke<string>("backup_import", { file, password }),

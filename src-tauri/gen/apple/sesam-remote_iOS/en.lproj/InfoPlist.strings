@@ -1,0 +1,3 @@
+"NSFaceIDUsageDescription" = "Sesam uses Face ID to confirm your identity before showing saved passwords.";
+"NSLocalNetworkUsageDescription" = "Sesam connects to computers on your local network for SSH, RDP, VNC, and file transfers.";
+"NSMicrophoneUsageDescription" = "Sesam shares your microphone with the remote computer when you enable it for an RDP connection.";

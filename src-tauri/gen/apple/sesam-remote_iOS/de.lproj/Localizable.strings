@@ -1,0 +1,9 @@
+"Connection" = "Verbindung";
+"View" = "Ansicht";
+"Default" = "Wie eingestellt";
+"Desktop" = "Desktop";
+"Shell" = "Shell";
+"Files" = "Dateien";
+"Open Connection" = "Verbindung öffnen";
+"Opens a connection from the Sesam library." = "Öffnet eine Verbindung aus der Bibliothek von Sesam.";
+"Open ${connection}" = "${connection} öffnen";

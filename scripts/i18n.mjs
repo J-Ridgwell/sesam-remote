@@ -22,7 +22,7 @@ const SUB = "\u0000";
 function fragments(s) {
   if (!/<[a-z!/]/i.test(s)) return [s];
   const out = [];
-  for (const m of s.matchAll(/(?:title|aria-label|placeholder|alt|data-tip)="([^"]*)"/g)) out.push(m[1]);
+  for (const m of s.matchAll(/(?:title|aria-label|aria-description|placeholder|alt|data-tip)="([^"]*)"/g)) out.push(m[1]);
   for (const part of s.replace(/<[^>]*>/g, "\u0001").split("\u0001")) out.push(part);
   return out;
 }
@@ -50,5 +50,21 @@ if (process.argv[2] === "missing") console.log(JSON.stringify(missing, null, 1))
 else {
   console.log(`${exact.size + tpl.size} Texte, ${missing.length} ohne Übersetzung`);
   for (const s of missing) console.log("  " + s);
-  process.exitCode = missing.length ? 1 : 0;
+  // Auch umgestellte Werte ({1}, {0}) müssen auf die Quellvorlage passen.
+  const issues = [];
+  for (const [key, text] of Object.entries(en)) {
+    const count = key.split("{}").length - 1;
+    let next = 0;
+    const indices = new Set([...text.matchAll(/\{(\d*)\}/g)].map((m) => m[1] ? Number(m[1]) : next++));
+    if (!text.trim() || indices.size !== count || [...indices].some(i => i >= count)) {
+      issues.push("Übersetzung oder Platzhalter prüfen: " + key);
+    }
+  }
+  const guides = dir => readdirSync(root + "/docs/" + dir).filter(f => f.endsWith(".md"));
+  const deHelp = guides("hilfe"), enHelp = guides("help");
+  for (const file of new Set([...deHelp, ...enHelp])) {
+    if (!deHelp.includes(file) || !enHelp.includes(file)) issues.push("Anleitung fehlt in einer Sprache: " + file);
+  }
+  for (const issue of issues) console.error(issue);
+  process.exitCode = missing.length || issues.length ? 1 : 0;
 }

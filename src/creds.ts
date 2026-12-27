@@ -1,7 +1,7 @@
 /** Gespeicherte Zugangsdaten: Liste in den Einstellungen, Bearbeiten-Dialog, Auswahl im Verbindungs-Sheet. */
 import { locale, tr } from "./i18n";
 import { api, CERT_CHANGED, CERT_UNKNOWN, HOSTKEY_UNKNOWN, type Connection, type Cred } from "./api";
-import { ask, askHostKey, askPassword, tell } from "./ui";
+import { ask, askHostKey, askPassword, showPassword, tell } from "./ui";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openMenu } from "./menu";
 import { ICON } from "./icons";
@@ -78,7 +78,7 @@ async function credMenu(anchor: HTMLElement, c: Cred, users: string[]) {
       // shortcut: Windows Hello fehlt noch (docs/offene-punkte.md); bis dahin dort klar sagen statt still sperren.
       if (!mac) return tell("Noch nicht unter Windows", "Gespeicherte Passwörter zeigt Sesam nur nach einer Bestätigung durch das System. Unter Windows kommt das mit Windows Hello; bis dahin geht es nur auf dem Mac (Touch ID).");
       const pw = await api.credReveal(c.id);
-      if (await ask(`Passwort von «${c.name}»`, pw, "Kopieren", "Schliessen")) await api.clipWrite(pw);
+      if (await showPassword(`Passwort von «${c.name}»`, pw)) await api.clipWrite(pw);
     } else if (v === "dup") {
       await api.credDuplicate(c.id, crypto.randomUUID(), `${c.name} (Kopie)`);
       changed();

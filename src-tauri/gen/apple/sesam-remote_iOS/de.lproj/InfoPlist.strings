@@ -1,0 +1,3 @@
+"NSFaceIDUsageDescription" = "Sesam zeigt gespeicherte Passwörter erst nach deiner Bestätigung.";
+"NSLocalNetworkUsageDescription" = "Sesam verbindet sich mit Rechnern in deinem Netzwerk (SSH, RDP, VNC und Dateien).";
+"NSMicrophoneUsageDescription" = "Sesam gibt das Mikrofon an den entfernten Rechner weiter, wenn du es für eine RDP-Verbindung einschaltest.";

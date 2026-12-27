@@ -10,7 +10,7 @@ import UIKit
 /// Eine Verbindung aus der Bibliothek, so wie Kurzbefehle sie zeigen.
 @available(iOS 16.0, *)
 struct ConnectionEntity: AppEntity {
-    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Verbindung")
+    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Connection")
     static var defaultQuery = ConnectionQuery()
 
     let id: String
@@ -33,7 +33,7 @@ struct ConnectionEntity: AppEntity {
             guard let id = c["id"] as? String, let name = c["name"] as? String else { return nil }
             let desktop = (c["rdpPort"] is NSNumber) || (c["vncPort"] is NSNumber)
             let ssh = c["sshPort"] is NSNumber
-            let kind = desktop ? ((c["desktopProtocol"] as? String) == "vnc" || !(c["rdpPort"] is NSNumber) ? "VNC" : "RDP") : ssh ? "Shell" : "Dateien"
+            let kind = desktop ? ((c["desktopProtocol"] as? String) == "vnc" || !(c["rdpPort"] is NSNumber) ? "VNC" : "RDP") : ssh ? "Shell" : String(localized: "Files")
             let symbol = desktop ? "display" : ssh ? "terminal" : "folder"
             return ConnectionEntity(id: id, name: name.isEmpty ? (c["address"] as? String ?? id) : name, kind: kind, symbol: symbol)
         }
@@ -57,26 +57,26 @@ struct ConnectionQuery: EntityStringQuery {
 @available(iOS 16.0, *)
 enum ConnectionView: String, AppEnum {
     case standard, desktop, shell, files
-    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Ansicht")
+    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "View")
     static var caseDisplayRepresentations: [ConnectionView: DisplayRepresentation] = [
-        .standard: "Wie eingestellt", .desktop: "Desktop", .shell: "Shell", .files: "Dateien",
+        .standard: "Default", .desktop: "Desktop", .shell: "Shell", .files: "Files",
     ]
 }
 
 @available(iOS 16.0, *)
 struct OpenConnectionIntent: AppIntent {
-    static var title: LocalizedStringResource = "Verbindung öffnen"
-    static var description = IntentDescription("Öffnet eine Verbindung aus der Bibliothek von Sesam.")
+    static var title: LocalizedStringResource = "Open Connection"
+    static var description = IntentDescription("Opens a connection from the Sesam library.")
     static var openAppWhenRun = true
 
-    @Parameter(title: "Verbindung")
+    @Parameter(title: "Connection")
     var connection: ConnectionEntity
 
-    @Parameter(title: "Ansicht", default: .standard)
+    @Parameter(title: "View", default: .standard)
     var view: ConnectionView
 
     static var parameterSummary: some ParameterSummary {
-        Summary("\(\.$connection) öffnen") { \.$view }
+        Summary("Open \(\.$connection)") { \.$view }
     }
 
     @MainActor
@@ -96,9 +96,9 @@ struct SesamShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: OpenConnectionIntent(),
             phrases: [
-                "\(\.$connection) mit \(.applicationName) öffnen",
-                "Mit \(.applicationName) zu \(\.$connection) verbinden",
-                "Verbindung in \(.applicationName) öffnen",
+                "Open \(\.$connection) with \(.applicationName)",
+                "Connect to \(\.$connection) using \(.applicationName)",
+                "Open a connection in \(.applicationName)",
             ]
         )
     }

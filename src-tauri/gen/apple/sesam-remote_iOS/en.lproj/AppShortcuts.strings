@@ -1,0 +1,3 @@
+"Open ${connection} with ${applicationName}" = "Open ${connection} with ${applicationName}";
+"Connect to ${connection} using ${applicationName}" = "Connect to ${connection} using ${applicationName}";
+"Open a connection in ${applicationName}" = "Open a connection in ${applicationName}";
