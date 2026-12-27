@@ -7,9 +7,9 @@ const mocks = ["mock.js", "desk.js", "shell.js"].map(f => readFileSync(new URL(f
 const errors = [];
 const browser = await webkit.launch();
 
-async function fixture(device, width, height, protocol = "rdp") {
+async function fixture(device, width, height, protocol = "rdp", locale = "en-US") {
   const page = await browser.newPage({
-    viewport: { width, height }, locale: "en-US", isMobile: true, hasTouch: true, deviceScaleFactor: 2, offline: true,
+    viewport: { width, height }, locale, isMobile: true, hasTouch: true, deviceScaleFactor: 2, offline: true,
     userAgent: `Mozilla/5.0 (${device}; CPU OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148`,
   });
   page.setDefaultTimeout(5000);
@@ -208,7 +208,64 @@ async function lateOpen(kind, command) {
   await page.close();
 }
 
+async function language(locale) {
+  const page = await fixture("iPhone", 440, 956, "rdp", locale);
+  const en = locale === "en-US";
+  await page.keyboard.press("Control+Shift+p");
+  await page.fill(".palette input", en ? "open desktop" : "desktop öffnen");
+  const name = await page.evaluate(() => window.__conns[0].name);
+  assert.ok((await page.locator("#palette-list").textContent()).includes(name + (en ? ": Open Desktop" : ": Desktop öffnen")));
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.notify("help", "rdp-gnome"));
+  await visible(page, "#help[open] #help-body h1", true);
+  assert.equal(await page.locator("#help-nav .nav-item").count(), 10);
+  assert.equal(await page.locator(".help-search").getAttribute("aria-label"), en ? "Search Help" : "Hilfe durchsuchen");
+  assert.equal(await page.locator("#help-body pre .copy").first().textContent(), en ? "Copy" : "Kopieren");
+  await page.fill(".help-search", "a-no-match-123");
+  assert.equal(await page.locator("#help-body").textContent(), en ? "No matching guides found." : "Keine passende Anleitung gefunden.");
+  await page.fill(".help-search", en ? "keyring" : "Schlüsselbund");
+  assert.match(await page.locator("#help-body h1").textContent(), en ? /^RDP with GNOME/ : /^RDP mit GNOME/);
+  await page.close();
+}
+
+async function firstFrames(protocol) {
+  const page = await fixture("iPhone", 956, 440, protocol);
+  await page.evaluate(p => {
+    window.acks = [];
+    window.__mockHandlers.desktop_ack = ({ sid }) => window.acks.push(sid);
+    window.__mockHandlers[p + "_open"] = ({ onEvent }) => {
+      window.__send(onEvent, Uint8Array.of(1, 0, 2, 0, 1).buffer, 0);
+      for (let i = 1; i <= 2; i++) {
+        window.__send(onEvent, Uint8Array.of(7, 0, 1, 0, i - 1, 0, 0, 0, 1, 0, 1, i * 10, 20, 30, 255).buffer, i);
+      }
+      return new Promise(resolve => window.finish = () => resolve("first"));
+    };
+  }, protocol);
+  await click(page, ".door-desktop");
+  await page.waitForFunction(() => !!window.finish);
+  assert.deepEqual(await page.evaluate(() => window.acks), []);
+  await page.evaluate(() => window.finish());
+  await page.waitForFunction(() => window.acks.length >= 2);
+  assert.deepEqual(await page.evaluate(() => window.acks), ["first", "first"]);
+  assert.deepEqual(await page.locator(".desktop canvas").first().evaluate(c => [...c.getContext("2d").getImageData(0, 0, 2, 1).data]), [10, 20, 30, 255, 20, 20, 30, 255]);
+  if (await page.locator(".quality-btn").isVisible()) {
+    await page.locator(".quality-btn").click();
+  } else {
+    await page.getByRole("button", { name: "More Actions", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Connection Quality", exact: true }).click();
+  }
+  await visible(page, ".quality-pop", true);
+  const stats = await page.locator(".quality-pop").textContent();
+  assert.ok(stats.includes("Connection (" + protocol.toUpperCase() + ")"));
+  assert.match(stats, /Time to First Frame\d+ msUpdates per Second/);
+  await page.close();
+}
+
 try {
+  await language("en-US");
+  await language("de-DE");
+  await firstFrames("rdp");
+  await firstFrames("vnc");
   await layout(956, 440);
   await layout(844, 390);
   await tablet();

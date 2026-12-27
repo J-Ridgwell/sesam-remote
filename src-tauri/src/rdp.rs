@@ -4,7 +4,7 @@
 
 use crate::diag;
 use crate::rdp_redir::{self, Redir};
-use crate::vnc::Event;
+use crate::vnc::{Event, frame};
 use crate::vnc::decode::{Rect, add_dirty};
 use crate::vnc::FRAMES_IN_FLIGHT;
 use crate::vnc::tls::{CERT_CHANGED, CERT_UNKNOWN, fingerprint};
@@ -1195,18 +1195,6 @@ fn rect_of(r: &InclusiveRectangle, img: &DecodedImage) -> Option<Rect> {
     (r.left <= right && r.top <= bottom).then(|| Rect { x: r.left, y: r.top, w: right - r.left + 1, h: bottom - r.top + 1 })
 }
 
-fn crop(img: &DecodedImage, r: Rect) -> Vec<u8> {
-    let (stride, data) = (img.stride(), img.data());
-    let mut out = Vec::with_capacity(r.w as usize * r.h as usize * 4);
-    for row in r.y as usize..(r.y + r.h) as usize {
-        let s = row * stride + r.x as usize * 4;
-        out.extend_from_slice(&data[s..s + r.w as usize * 4]);
-    }
-    // Alpha ist bei RDP bedeutungslos; immer deckend zeichnen.
-    out.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
-    out
-}
-
 /// Den neuen Kanal auch ohne weitere Änderung am Server vollständig befüllen.
 /// Die Grösse kann sich geändert haben, während die Webansicht angehalten war.
 fn replay_desktop(image: &DecodedImage, first_image: bool, emit: &impl Fn(Event) -> bool) -> Option<usize> {
@@ -1218,7 +1206,7 @@ fn replay_desktop(image: &DecodedImage, first_image: bool, emit: &impl Fn(Event)
         return Some(FRAMES_IN_FLIGHT);
     }
     let rect = Rect { x: 0, y: 0, w: width, h: height };
-    emit(Event::Frame(vec![(rect, crop(image, rect))])).then_some(FRAMES_IN_FLIGHT - 1)
+    emit(Event::Frame(frame::pack(&[rect], image.data(), image.stride(), true))).then_some(FRAMES_IN_FLIGHT - 1)
 }
 
 /// Ein vom System entzogener Videodecoder kann alle folgenden Bilder verwerfen,
@@ -1545,15 +1533,13 @@ async fn active(
         // Bild schicken, wenn die Oberfläche bereit ist (oder eine Bestätigung seit 1 s fehlt).
         if !dirty.is_empty() && (credit > 0 || last_frame.elapsed() > std::time::Duration::from_secs(1)) {
             let (w, h) = (u32::from(image.width()), u32::from(image.height()));
-            let frame: Vec<_> = dirty
-                .drain(..)
-                .filter(|r| u32::from(r.x) + u32::from(r.w) <= w && u32::from(r.y) + u32::from(r.h) <= h)
-                .map(|r| (r, crop(&image, r)))
-                .collect();
-            credit = credit.saturating_sub(1);
-            last_frame = std::time::Instant::now();
-            if !frame.is_empty() {
-                if !emit(Event::Frame(frame)) {
+            dirty.retain(|r| u32::from(r.x) + u32::from(r.w) <= w && u32::from(r.y) + u32::from(r.h) <= h);
+            if !dirty.is_empty() {
+                let data = frame::pack(&dirty, image.data(), image.stride(), true);
+                dirty.clear();
+                credit = credit.saturating_sub(1);
+                last_frame = std::time::Instant::now();
+                if !emit(Event::Frame(data)) {
                     return Ok(Flow::Closed("Fenster geschlossen".into()));
                 }
                 reconnect_input.frame_sent(rx);
@@ -1608,7 +1594,7 @@ mod tests {
         assert_eq!(replay_desktop(&image, true, &emit), Some(FRAMES_IN_FLIGHT - 1));
         assert_eq!(events.take(), vec![
             Event::Resize { width: 2, height: 2 },
-            Event::Frame(vec![(Rect { x: 0, y: 0, w: 2, h: 2 }, [0, 0, 0, 255].repeat(4))]),
+            Event::Frame([vec![7, 0, 1, 0, 0, 0, 0, 0, 2, 0, 2], [0, 0, 0, 255].repeat(4)].concat()),
         ]);
         // Noch kein Bild empfangen: kein schwarzes Bild vortäuschen.
         assert_eq!(replay_desktop(&image, false, &emit), Some(FRAMES_IN_FLIGHT));
@@ -1918,7 +1904,7 @@ mod probe {
                 Event::Frame(list) => {
                     let mut g = fb2.lock().unwrap();
                     let w = g.0 as usize;
-                    for (rect, rgba) in list {
+                    for (rect, rgba) in frame::unpack(&list) {
                         for row in 0..rect.h as usize {
                             let dst = ((rect.y as usize + row) * w + rect.x as usize) * 4;
                             let src = row * rect.w as usize * 4;

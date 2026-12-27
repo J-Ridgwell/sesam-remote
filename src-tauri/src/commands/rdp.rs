@@ -110,7 +110,7 @@ pub(crate) fn rdp_clipboard_drop(app: &AppHandle, key: String) {
 
 pub(crate) fn screen_frame(e: vnc::Event) -> Option<InvokeResponseBody> {
     Some(match e {
-        vnc::Event::Frame(list) => frame_rects(&list),
+        vnc::Event::Frame(data) => InvokeResponseBody::Raw(data),
         vnc::Event::Resize { width, height } => frame(1, &[width, height], &[]),
         vnc::Event::Closed(why) => frame(3, &[], why.as_bytes()),
         vnc::Event::Bell => frame(4, &[], &[]),

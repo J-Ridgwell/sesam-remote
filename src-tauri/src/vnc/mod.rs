@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod clipboard;
 pub mod decode;
+pub(crate) mod frame;
 pub mod tls;
 
 use decode::{Framebuffer, Rect, Tight, TightNeed, Zrle, add_dirty};
@@ -35,7 +36,7 @@ const MAX_LEN: u32 = 64 << 20;
 pub enum Event {
     Resize { width: u16, height: u16 },
     /// Alle geänderten Rechtecke eines Bilds in einer Nachricht; die Oberfläche bestätigt es mit `ack`.
-    Frame(Vec<(Rect, Vec<u8>)>),
+    Frame(Vec<u8>),
     Clipboard(String),
     Bell,
     /// Lokaler Mauszeiger: Hotspot, Grösse, RGBA (0×0 = unsichtbar).
@@ -663,7 +664,7 @@ impl<R: AsyncRead + Unpin> Reader<R> {
                     if let Ok(Ok(p)) = tokio::time::timeout(std::time::Duration::from_secs(1), self.credit.acquire()).await {
                         p.forget();
                     }
-                    let frame = dirty.into_iter().map(|r| (r, self.fb.crop(r))).collect();
+                    let frame = frame::pack(&dirty, &self.fb.rgba, usize::from(self.fb.width) * 4, false);
                     if !emit(Event::Frame(frame)) {
                         return Ok(false);
                     }
@@ -918,7 +919,7 @@ mod tests {
         m.extend([1, 2, 3, 0]);
         s.write_all(&m).await.unwrap();
         let ev = rx.recv().await.unwrap();
-        assert_eq!(ev, Event::Frame(vec![(Rect { x: 0, y: 0, w: 1, h: 1 }, vec![1, 2, 3, 255])]));
+        assert_eq!(ev, Event::Frame(vec![7, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 1, 2, 3, 255]));
         s.read_exact(&mut req).await.unwrap();
         assert_eq!(req[1], 1, "danach inkrementell");
 

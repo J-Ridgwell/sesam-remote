@@ -4,6 +4,7 @@ import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { api, asDataView, CERT_CHANGED, CERT_UNKNOWN, desktopProtocol } from "./api";
 import { desktopFeed } from "./desktopfeed";
+import { desktopFrames } from "./desktopframes";
 import { ask, choose } from "./ui";
 import { keysym } from "./keysym";
 import { ICON } from "./icons";
@@ -338,7 +339,9 @@ export function desktopTab(ctx: TabCtx): TabHandle {
     const k = appSettings().systemKeys;
     return !!sid && ctx.isActive() && imageActive() && document.hasFocus() && (k === "remote" || (k === "fullscreen" && (isFs || !!spanned)));
   };
-  const syncHook = () => invoke("kbhook_set", { active: hookWanted() }).catch(() => {});
+  // Nur unter macOS und Windows gibt es einen systemweiten Tastatur-Hook.
+  const hooks = isMac || isWindows;
+  const syncHook = () => { if (hooks) void invoke("kbhook_set", { active: hookWanted() }).catch(() => {}); };
   canvas.addEventListener("focus", syncHook);
   canvas.addEventListener("blur", syncHook);
   canvas.addEventListener("pointerenter", () => {
@@ -350,10 +353,10 @@ export function desktopTab(ctx: TabCtx): TabHandle {
   canvas.addEventListener("pointerleave", () => ((hover = false), syncHook()));
   window.addEventListener("blur", syncHook);
   window.addEventListener("focus", syncHook);
-  const unlistenPerm = listen("sesam-hook-permission", () => {
+  const unlistenPerm = isMac && listen("sesam-hook-permission", () => {
     if (ctx.isActive()) hint("⌘Tab & Co. bleiben vorerst auf dem Mac: Sesam braucht dafür die Freigabe unter Systemeinstellungen › Datenschutz & Sicherheit. Danach erneut ins Remote-Bild klicken.", 12000);
   });
-  const unlistenHook = listen<{ code: string; down: boolean }>("sesam-hook-key", (ev) => {
+  const unlistenHook = hooks && listen<{ code: string; down: boolean }>("sesam-hook-key", (ev) => {
     if (!imageActive() || !ctx.isActive()) return;
     const { code, down } = ev.payload;
     send(down, { code, key: code.startsWith("Meta") ? "Meta" : code });
@@ -544,8 +547,10 @@ export function desktopTab(ctx: TabCtx): TabHandle {
   orientBtn.classList.toggle("on", orientation === "portrait");
   const spanBtn = toolButton(ICON.span, "Alle Monitore", () => toggleSpan(), { shortcut: "nur RDP", secondary: true });
   spanBtn.hidden = !rdp;
-  // Verbindungsqualität: Bildrate, Datenmenge (dekodiert) und Latenz (TCP-Verbindungsaufbau), alle 2 s.
-  const stats = { frames: 0, bytes: 0, ms: null as number | null, tick: 0 };
+  const ack = (id: string) => void api.desktopAck(id).catch(() => {});
+  let stats: ReturnType<typeof desktopFrames>;
+  let rate: { fps: number; mb: number } | null = null;
+  let latency: number | null = null, lastProbe = -Infinity;
   // Leise Signalbalken in der Leiste; Klick zeigt die Zahlen in einem Popover (bleibt offen und aktualisiert sich).
   const quality = Object.assign(document.createElement("button"), { type: "button", className: "tool quality-btn compactable" });
   quality.setAttribute("aria-label", "Verbindungsqualität");
@@ -555,11 +560,31 @@ export function desktopTab(ctx: TabCtx): TabHandle {
   quality.innerHTML = bars(0);
   const pop = Object.assign(document.createElement("div"), { className: "quality-pop", hidden: true });
   pop.setAttribute("role", "status");
+  const row = (k: string, v: string) => `<div><span>${k}</span><b>${v}</b></div>`;
+  const showStats = () => {
+    if (pop.hidden) return;
+    const mb = rate?.mb;
+    pop.innerHTML =
+      `<h4>Verbindung (${rdp ? "RDP" : "VNC"})</h4>` +
+      row("Erstes Bild nach", stats.firstMs === null ? "—" : `${stats.firstMs} ms`) +
+      row("Bildaktualisierungen/s", rate ? String(rate.fps) : "—") +
+      row("Bilddaten (entpackt)", mb === undefined ? "—" : mb < 1 ? `${Math.round(mb * 1000)} KB/s` : `${mb.toFixed(1)} MB/s`) +
+      (latency != null ? row("Latenz (Verbindungsaufbau)", `${latency} ms`) : "");
+    // Eine eigene TCP-Verbindung nur bei offenem Popover, höchstens alle
+    // 30 s. Ihre Wartezeit darf die Messung der Bildrate nicht verschieben.
+    const id = sid;
+    if (!id || stats.firstMs === null || c.id.startsWith("quick") || performance.now() - lastProbe < 30000 || !appSettings().onlineProbe) return;
+    lastProbe = performance.now();
+    api.connReach(c.id).then((ms) => {
+      if (id === sid) latency = ms;
+    }).catch(() => {});
+  };
   quality.onclick = (e) => {
     e.stopPropagation();
     pop.hidden = !pop.hidden;
     quality.setAttribute("aria-expanded", String(!pop.hidden));
     if (!pop.hidden) {
+      showStats();
       const r = (quality.getClientRects().length ? quality : ctx.toolbar.querySelector<HTMLElement>("[data-tool='Weitere Aktionen']") ?? quality).getBoundingClientRect();
       Object.assign(pop.style, { top: `${r.bottom + 6}px`, left: `${Math.max(8, r.right - 220)}px` });
     }
@@ -568,21 +593,16 @@ export function desktopTab(ctx: TabCtx): TabHandle {
   const onOutsidePop = (e: PointerEvent) => !pop.hidden && !pop.contains(e.target as Node) && e.target !== quality && closePop();
   addEventListener("pointerdown", onOutsidePop);
   document.body.append(pop);
-  const qTimer = window.setInterval(async () => {
-    if (!sid || !ctx.isActive()) return closePop();
-    // Latenz alle 30 s (Intervall 2 s), nur wenn die Online-Prüfung an ist: schont Server mit fail2ban.
-    if (stats.tick++ % 15 === 0 && !c.id.startsWith("quick") && appSettings().onlineProbe) stats.ms = await api.connReach(c.id).catch(() => null);
-    const fps = Math.round(stats.frames / 2);
-    const mb = stats.bytes / 2 / 1e6;
-    quality.innerHTML = bars(fps >= 24 ? 4 : fps >= 12 ? 3 : fps >= 4 ? 2 : fps > 0 ? 1 : 0);
-    quality.title = `Verbindungsqualität: ${fps} Bilder/s`;
-    const row = (k: string, v: string) => `<div><span>${k}</span><b>${v}</b></div>`;
-    pop.innerHTML =
-      `<h4>Verbindung (${rdp ? "RDP" : "VNC"})</h4>` +
-      row("Bilder pro Sekunde", String(fps)) +
-      row("Bilddaten (entpackt)", mb < 1 ? `${Math.round(mb * 1000)} KB/s` : `${mb.toFixed(1)} MB/s`) +
-      (stats.ms != null ? row("Latenz (Verbindungsaufbau)", `${stats.ms} ms`) : "");
-    stats.frames = stats.bytes = 0;
+  const strength = (fps: number) => fps >= 24 ? 4 : fps >= 12 ? 3 : fps >= 4 ? 2 : fps > 0 ? 1 : 0;
+  const qTimer = window.setInterval(() => {
+    if (!sid) return;
+    const sample = stats.sample();
+    if (!sample || !ctx.isActive()) return;
+    const { fps } = sample;
+    if (strength(rate?.fps ?? 0) !== strength(fps)) quality.innerHTML = bars(strength(fps));
+    if (rate?.fps !== fps) quality.title = `Verbindungsqualität: ${fps} Bilder/s`;
+    rate = sample;
+    showStats();
   }, 2000);
   ctx.toolbar.prepend(quality, orientBtn, toolSep());
   ctx.toolbar.append(
@@ -597,7 +617,17 @@ export function desktopTab(ctx: TabCtx): TabHandle {
     toolButton(ICON.disconnect, "Trennen", () => ctx.closeSelf(), { text: true }),
   );
   // RDP gleicht die Zwischenablage selbst ab (cliprdr); nur VNC braucht den Anstoss beim Fokussieren.
-  const syncClipboard = () => sid && !rdp && c.sharedClipboard && ctx.isActive() && api.vncClipboardSync(sid).catch(() => {});
+  // Beim Verbindungsaufbau melden sowohl canvas.focus() als auch connect() den Fokus.
+  let clipboardQueued = false;
+  const syncClipboard = () => {
+    const id = sid;
+    if (clipboardQueued || !id || rdp || !c.sharedClipboard || !ctx.isActive()) return;
+    clipboardQueued = true;
+    queueMicrotask(() => {
+      clipboardQueued = false;
+      if (id === sid && ctx.isActive()) api.vncClipboardSync(id).catch(() => {});
+    });
+  };
   window.addEventListener("focus", syncClipboard);
   canvas.addEventListener("focus", syncClipboard);
 
@@ -630,6 +660,7 @@ export function desktopTab(ctx: TabCtx): TabHandle {
   const endSession = () => {
     generation++;
     feed.close();
+    closePop();
     cancelAnimationFrame(refreshFrame);
     refreshFrame = 0;
     clearTimeout(sizeTimer);
@@ -657,9 +688,9 @@ export function desktopTab(ctx: TabCtx): TabHandle {
     window.removeEventListener("focus", syncClipboard);
     window.removeEventListener("blur", syncHook);
     window.removeEventListener("focus", syncHook);
-    unlistenHook.then((u) => u());
-    unlistenPerm.then((u) => u());
-    invoke("kbhook_set", { active: false }).catch(() => {});
+    if (unlistenHook) unlistenHook.then((u) => u());
+    if (unlistenPerm) unlistenPerm.then((u) => u());
+    if (hooks) invoke("kbhook_set", { active: false }).catch(() => {});
     clearTimeout(barTimer);
     clearInterval(qTimer);
     removeEventListener("pointerdown", onOutsidePop);
@@ -672,39 +703,49 @@ export function desktopTab(ctx: TabCtx): TabHandle {
 
   // ---------- Bild vom Server ----------
   // Bilddaten ohne Kopie: `v` kann ein Ausschnitt eines grösseren Puffers sein, darum alles relativ zu `o`.
+  const decoder = new TextDecoder();
+  const readText = (v: DataView) => decoder.decode(new Uint8Array(v.buffer, v.byteOffset + 1, v.byteLength - 1));
   const feed = desktopFeed((message) => {
     const v = asDataView(message);
-    const [buf, o] = [v.buffer as ArrayBuffer, v.byteOffset];
-    const text = () => new TextDecoder().decode(new Uint8Array(buf, o + 1, v.byteLength - 1));
+    const buf = v.buffer as ArrayBuffer, o = v.byteOffset;
     switch (v.getUint8(0)) {
       case 7: {
         // Ein Bild: alle geänderten Rechtecke, danach bestätigen, damit das nächste kommt.
-        if (!gotImage && status.textContent?.startsWith(NO_IMAGE)) status.textContent = "";
-        gotImage = true;
-        stats.frames++;
-        stats.bytes += v.byteLength;
-        for (let i = 0, at = 3, n = v.getUint16(1); i < n; i++) {
-          const [x, y, w, h] = [v.getUint16(at), v.getUint16(at + 2), v.getUint16(at + 4), v.getUint16(at + 6)];
+        const n = v.getUint16(1);
+        for (let i = 0, at = 3; i < n; i++) {
+          const x = v.getUint16(at), y = v.getUint16(at + 2), w = v.getUint16(at + 4), h = v.getUint16(at + 6);
           g.putImageData(new ImageData(new Uint8ClampedArray(buf, o + at + 8, w * h * 4), w, h), x, y);
           at += 8 + w * h * 4;
         }
-        if (sid) api.desktopAck(sid).catch(() => {});
+        const first = stats.firstMs === null;
+        stats.drawn(sid, v.byteLength - 3 - n * 8);
+        if (first && n) {
+          clearTimeout(imageTimer);
+          if (status.textContent?.startsWith(NO_IMAGE) || status.textContent?.startsWith(tr(NO_IMAGE))) status.textContent = "";
+          showStats();
+        }
         break;
       }
-      case 1:
-        // Dieselbe Grösse beim Fortsetzen darf das letzte Bild nicht löschen.
-        if (canvas.width !== v.getUint16(1)) canvas.width = v.getUint16(1);
-        if (canvas.height !== v.getUint16(3)) canvas.height = v.getUint16(3);
+      case 1: {
+        // Dieselbe Grösse beim Fortsetzen: kein Löschen und kein neuer Layoutdurchlauf.
+        // Änderungen der Anzeigefläche erfasst der ResizeObserver unabhängig davon.
+        const w = v.getUint16(1), h = v.getUint16(3);
+        if (canvas.width === w && canvas.height === h && !canvas.style.visibility) break;
+        if (canvas.width !== w) canvas.width = w;
+        if (canvas.height !== h) canvas.height = h;
         canvas.style.visibility = "";
         layout();
         break;
-      case 3:
-        status.textContent = /^Verbindung /.test(text()) ? text() : `Verbindung beendet: ${text()}`;
+      }
+      case 3: {
+        const reason = readText(v);
+        status.textContent = /^Verbindung /.test(reason) ? reason : `Verbindung beendet: ${reason}`;
         endSession();
         ctx.setState("closed");
         break;
+      }
       case 5:
-        status.textContent = text();
+        status.textContent = readText(v);
         break;
       case 6: {
         const [hx, hy, w, h] = [v.getUint16(1), v.getUint16(3), v.getUint16(5), v.getUint16(7)];
@@ -758,11 +799,10 @@ export function desktopTab(ctx: TabCtx): TabHandle {
     wrap.append(box);
   };
   // Kommt nach dem Verbinden kein Bild, das sagen statt eine schwarze Fläche zu zeigen.
-  let gotImage = false;
   const NO_IMAGE = "Der Server sendet noch kein Bild.";
   const watchImage = () => {
     imageTimer = window.setTimeout(() => {
-      if (!gotImage && sid) status.textContent = `${NO_IMAGE} ${c.os === "ubuntu" || c.os === "linux" ? "Ist die Sitzung gesperrt oder der Bildschirm aus? " : ""}Sonst trennen und neu verbinden; Details stehen im Protokoll (sesam.log).`;
+      if (stats.firstMs === null && sid) status.textContent = `${NO_IMAGE} ${c.os === "ubuntu" || c.os === "linux" ? "Ist die Sitzung gesperrt oder der Bildschirm aus? " : ""}Sonst trennen und neu verbinden; Details stehen im Protokoll (sesam.log).`;
     }, 5000);
   };
   const openSession = async (trust: string | null, remember: boolean) => {
@@ -794,6 +834,7 @@ export function desktopTab(ctx: TabCtx): TabHandle {
     let trust: string | null = null;
     for (;;) {
       let id: string;
+      stats = desktopFrames(ack);
       try {
         id = await openSession(trust, remember);
       } catch (e) {
@@ -831,9 +872,10 @@ export function desktopTab(ctx: TabCtx): TabHandle {
       // Die Schlussmeldung kann noch vor der Sitzungs-ID eintreffen.
       if (attempt !== generation) return closeSession(id);
       sid = id;
+      stats.connected(id);
       resizable = true;
       status.textContent = "";
-      watchImage();
+      if (stats.firstMs === null) watchImage();
       ctx.setState("connected");
       if (ctx.isActive()) canvas.focus();
       syncClipboard();
@@ -848,7 +890,11 @@ export function desktopTab(ctx: TabCtx): TabHandle {
     reconnect() {
       if (disposed) return;
       endSession();
-      gotImage = false;
+      quality.innerHTML = bars(0);
+      quality.title = "";
+      rate = null;
+      latency = null;
+      lastProbe = -Infinity;
       for (const h of wrap.querySelectorAll(".conn-hint")) h.remove();
       status.textContent = "";
       void connect();
@@ -857,6 +903,6 @@ export function desktopTab(ctx: TabCtx): TabHandle {
     handoff: () => (sid ? { sid, state: { w: canvas.width, h: canvas.height, img: canvas.toDataURL("image/jpeg", 0.85) } } : null),
     release: () => ((handedOff = true), close()),
     onShow: () => requestAnimationFrame(() => (layout(), requestSize(), canvas.focus())),
-    onHide: () => (touch.hide(), releaseAll()),
+    onHide: () => (closePop(), touch.hide(), releaseAll()),
   };
 }

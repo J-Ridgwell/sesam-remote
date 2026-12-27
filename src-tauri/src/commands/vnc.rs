@@ -35,18 +35,6 @@ pub(crate) fn save_pins(path: &std::path::Path, key: &str, fp: Option<String>) -
 
 
 /// Binärrahmen ans Frontend (Big Endian): 0 Rechteck, 1 Grösse, 3 Ende, 4 Glocke, 5 Hinweis, 6 Mauszeiger.
-/// Ein Bild mit allen geänderten Rechtecken (Art 7): Anzahl, dann je x, y, b, h und RGBA.
-pub(crate) fn frame_rects(list: &[(vnc::decode::Rect, Vec<u8>)]) -> InvokeResponseBody {
-    let mut b = Vec::with_capacity(3 + list.iter().map(|(_, p)| 8 + p.len()).sum::<usize>());
-    b.push(7);
-    b.extend((list.len() as u16).to_be_bytes());
-    for (r, px) in list {
-        [r.x, r.y, r.w, r.h].iter().for_each(|n| b.extend(n.to_be_bytes()));
-        b.extend_from_slice(px);
-    }
-    InvokeResponseBody::Raw(b)
-}
-
 pub(crate) fn frame(kind: u8, nums: &[u16], tail: &[u8]) -> InvokeResponseBody {
     let mut b = Vec::with_capacity(1 + nums.len() * 2 + tail.len());
     b.push(kind);
@@ -109,7 +97,7 @@ pub(crate) async fn vnc_open(
     let (sh, events) = (share.clone(), on_event.clone());
     let session = vnc::Session::start(stream, init, move |e| {
         let f = match e {
-            vnc::Event::Frame(list) => frame_rects(&list),
+            vnc::Event::Frame(data) => InvokeResponseBody::Raw(data),
             vnc::Event::Resize { width, height } => frame(1, &[width, height], &[]),
             vnc::Event::Closed(why) => frame(3, &[], why.as_bytes()),
             vnc::Event::Bell => frame(4, &[], &[]),
