@@ -423,11 +423,10 @@ export function desktopTab(ctx: TabCtx): TabHandle {
 
   const toggleFullscreen = async () => {
     if (isMobile) {
-      // iPad: kein Fenster-Vollbild; Leisten aus, Statusleiste und Home-Leiste über den View-Controller.
+      // Die Systemleisten folgen der Sitzung über watchSystemBars.
       isFs = !isFs;
       document.getElementById("session")!.classList.toggle("fullscreen", isFs);
       document.body.classList.toggle("immersive", isFs);
-      invoke("immersive", { on: isFs }).catch(() => {});
       bar.classList.remove("show");
       if (isFs) showBar(3000), hint("Leiste: oben in der Mitte tippen oder vom oberen Rand nach unten wischen.", 5000);
       return;
@@ -637,10 +636,8 @@ export function desktopTab(ctx: TabCtx): TabHandle {
     if (sid) (rdp ? api.rdpClose(sid) : api.vncClose(sid)).catch(() => {});
     sid = null;
     if (spanned) toggleSpan();
-    if (isMobile) {
-      if (isFs) invoke("immersive", { on: false }).catch(() => {});
-      document.body.classList.remove("immersive");
-    } else win.setFullscreen(false);
+    if (isMobile) document.body.classList.remove("immersive");
+    else win.setFullscreen(false);
     document.getElementById("session")!.classList.remove("fullscreen");
   };
 

@@ -2,6 +2,7 @@
  *  unter macOS bleibt die Menüleiste nativ und die Titelleiste ist transparent (Ampel links). */
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
+import { watchSystemBars } from "./systembars";
 import { openMenu, type MenuItem } from "./menu";
 import { fl } from "./icons";
 import minusSvg from "@fluentui/svg-icons/icons/subtract_20_regular.svg?raw";
@@ -221,4 +222,8 @@ function touchScale() {
   };
   apply();
   addEventListener("resize", apply);
+  watchSystemBars(document.getElementById("session")!, () => {
+    const { w, h } = viewPt();
+    return isPhone && navigator.userAgent.includes("iPhone") && w > h;
+  });
 }

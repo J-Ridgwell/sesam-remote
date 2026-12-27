@@ -97,10 +97,10 @@ pub(crate) fn clip_write(text: String) -> Result<(), String> {
     clipshare::set_text(&text)
 }
 
-/// Vollbild auf dem iPad: Statusleiste aus, Home-Leiste blendet sich aus, Wischen vom oberen Rand braucht zwei
-/// Anläufe (die erste Geste geht ans Remote-Bild). Setzt die Eigenschaften des Tao-View-Controllers.
+/// iPhone quer: nur die Statusleiste ausblenden. Im Vollbild zusätzlich
+/// die Home-Leiste ausblenden und Wischen vom oberen Rand ans Remote-Bild geben.
 #[tauri::command]
-pub(crate) fn immersive(window: tauri::WebviewWindow, on: bool) -> Result<(), String> {
+pub(crate) fn immersive(window: tauri::WebviewWindow, on: bool, hide_status_bar: bool) -> Result<(), String> {
     #[cfg(target_os = "ios")]
     window
         .with_webview(move |w| {
@@ -115,7 +115,7 @@ pub(crate) fn immersive(window: tauri::WebviewWindow, on: bool) -> Result<(), St
                 let Some(vc) = vc.as_ref() else { return };
                 let b = Bool::new(on);
                 if vc.class().responds_to(sel!(setPrefersStatusBarHidden:)) {
-                    let () = msg_send![vc, setPrefersStatusBarHidden: b];
+                    let () = msg_send![vc, setPrefersStatusBarHidden: Bool::new(hide_status_bar)];
                     let () = msg_send![vc, setPrefersHomeIndicatorAutoHidden: b];
                     let edges: usize = if on { 1 } else { 0 }; // UIRectEdgeTop
                     let () = msg_send![vc, setPreferredScreenEdgesDeferringSystemGestures: edges];
@@ -124,7 +124,7 @@ pub(crate) fn immersive(window: tauri::WebviewWindow, on: bool) -> Result<(), St
         })
         .map_err(|e| e.to_string())?;
     #[cfg(not(target_os = "ios"))]
-    let _ = (window, on);
+    let _ = (window, on, hide_status_bar);
     Ok(())
 }
 
