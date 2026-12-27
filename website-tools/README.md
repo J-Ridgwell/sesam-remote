@@ -15,3 +15,17 @@ node og.mjs                                  # website/img/og.png
 ```
 
 Danach PNG → WebP (1440 und 2400 px breit, Qualität 82), siehe Dateinamen in `website/img/`.
+
+## Mobile Sitzungen in WebKit prüfen
+
+Im Wurzelordner mit Playwright und installiertem WebKit ausführen (getestet mit Playwright 1.66.1).
+Der Test lädt nur Dateien aus `dist` und nutzt die Beispieldaten aus diesem Ordner.
+Er prüft Drehung, Vollbild, Tab-Leiste, Tastatur, Abbruch und parallele Rückfragen.
+Die native Statusleiste wird über den Tauri-Aufruf geprüft. Ihre Darstellung muss auf dem Gerät kontrolliert werden.
+
+```bash
+npm run build
+node website-tools/session-check.mjs
+```
+
+Mit `OUT` auf einen vorhandenen Ordner werden zusätzlich zwei Ansichten im Querformat gespeichert.
