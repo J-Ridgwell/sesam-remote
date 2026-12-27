@@ -133,15 +133,20 @@ export function desktopTab(ctx: TabCtx): TabHandle {
   let sizeTimer = 0;
   const requestSize = () => {
     clearTimeout(sizeTimer);
-    if (mode !== "fit" || !sid || !resizable) return;
-    sizeTimer = window.setTimeout(async () => {
+    const id = sid;
+    if (mode !== "fit" || !id || !resizable) return;
+    const timer = window.setTimeout(async () => {
+      if (sid !== id || mode !== "fit") return;
       if (wrap.clientWidth < 100 || wrap.clientHeight < 100) return; // versteckter Tab
       const [w, h] = wanted();
       if (w === canvas.width && h === canvas.height) return;
-      if (rdp) return void api.rdpSetSize(sid!, w, h).catch(() => {}); // Absage kommt als Hinweis
-      resizable = await api.vncSetSize(sid!, w, h).catch(() => false);
+      if (rdp) return void api.rdpSetSize(id, w, h).catch(() => {}); // Absage kommt als Hinweis
+      const ok = await api.vncSetSize(id, w, h).catch(() => undefined);
+      if (sid !== id || sizeTimer !== timer || mode !== "fit" || ok === undefined) return;
+      resizable = ok;
       if (!resizable) status.textContent = "Der Server kann seine Auflösung nicht anpassen; die Anzeige wird skaliert.";
     }, 300);
+    sizeTimer = timer;
   };
 
   const ro = new ResizeObserver(() => (layout(), requestSize(), applyCursor()));
@@ -207,7 +212,8 @@ export function desktopTab(ctx: TabCtx): TabHandle {
       const [x, y] = toRemote(e);
       const m = vncMask(e.buttons);
       const bit = vertical ? (delta < 0 ? 8 : 16) : delta < 0 ? 32 : 64;
-      api.vncPointer(sid, m | bit, x, y).then(() => api.vncPointer(sid!, m, x, y)).catch(() => {});
+      const id = sid;
+      api.vncPointer(id, m | bit, x, y).then(() => sid === id ? api.vncPointer(id, m, x, y) : undefined).catch(() => {});
     },
     { passive: false },
   );
@@ -244,6 +250,7 @@ export function desktopTab(ctx: TabCtx): TabHandle {
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "F11") return; // lokal: Vollbild
     e.preventDefault();
+    e.stopPropagation(); // z. B. Strg+K darf nicht zugleich die schnelle Verbindung öffnen
     if (!sid) return;
     // Strg+Alt+Ende = Strg+Alt+Entf drüben (Windows lässt Strg+Alt+Entf nicht abfangen), wie Remotedesktopverbindung.
     if (e.type === "keydown" && e.ctrlKey && e.altKey && e.code === "End") {
@@ -499,12 +506,16 @@ export function desktopTab(ctx: TabCtx): TabHandle {
 
   // Zwischenablage als Tastatureingabe (für Anmeldebildschirme und Konsolen ohne Zwischenablage).
   const typeClipboard = async () => {
+    const id = sid;
+    if (!id) return;
     const text = (await api.clipRead().catch(() => "")).replace(/\r\n/g, "\n");
-    if (!sid || !text) return void (status.textContent = "Die Zwischenablage ist leer.");
+    if (sid !== id) return;
+    if (!text) return void (status.textContent = "Die Zwischenablage ist leer.");
     if (text.length > 200 && !(await ask("Langen Text abtippen?", `${text.length} Zeichen werden als Tastendrücke gesendet. Das dauert etwa ${Math.ceil((text.length * 15) / 1000)} Sekunden.`, "Abtippen"))) return;
+    if (sid !== id) return;
     canvas.focus();
     for (const ch of text) {
-      if (!sid) break;
+      if (sid !== id) break;
       const k: Key = ch === "\n" ? { code: "Enter", key: "Enter" } : ch === "\t" ? { code: "Tab", key: "Tab" } : { code: "", key: ch };
       send(true, k);
       send(false, k);
@@ -610,18 +621,38 @@ export function desktopTab(ctx: TabCtx): TabHandle {
   });
 
   let handedOff = false;
-  const close = () => {
+  let disposed = false;
+  let generation = 0;
+  let imageTimer = 0;
+  const closeSession = (id: string) => void (rdp ? api.rdpClose(id) : api.vncClose(id)).catch(() => {});
+  // Auch nach einem Abbruch durch den Server die Sitzung im Backend freigeben
+  // (Kanal, SSH-Tunnel, Zwischenablage). Ein ausstehendes Öffnen kann später antworten.
+  const endSession = () => {
+    generation++;
     feed.close();
     cancelAnimationFrame(refreshFrame);
+    refreshFrame = 0;
+    clearTimeout(sizeTimer);
+    clearTimeout(imageTimer);
+    clearTimeout(hintTimer);
+    pending = null;
+    touch.hide();
+    releaseAll();
+    if (sid) closeSession(sid);
+    sid = null;
+  };
+  const close = () => {
+    if (disposed) return;
+    disposed = true;
     document.removeEventListener("visibilitychange", refresh);
     canvas.removeEventListener("contextrestored", refresh);
     unlistenResume?.then((u) => u());
     unlistenDrop.then((u) => u());
     if (handedOff) sid = null; // läuft im anderen Fenster weiter
     if (sid) void saveDesktopThumb(c, canvas);
+    endSession();
     ro.disconnect();
     touch.dispose();
-    releaseAll();
     window.removeEventListener("keydown", onF11);
     window.removeEventListener("focus", syncClipboard);
     window.removeEventListener("blur", syncHook);
@@ -633,8 +664,6 @@ export function desktopTab(ctx: TabCtx): TabHandle {
     clearInterval(qTimer);
     removeEventListener("pointerdown", onOutsidePop);
     pop.remove();
-    if (sid) (rdp ? api.rdpClose(sid) : api.vncClose(sid)).catch(() => {});
-    sid = null;
     if (spanned) toggleSpan();
     if (isMobile) document.body.classList.remove("immersive");
     else win.setFullscreen(false);
@@ -671,7 +700,7 @@ export function desktopTab(ctx: TabCtx): TabHandle {
         break;
       case 3:
         status.textContent = /^Verbindung /.test(text()) ? text() : `Verbindung beendet: ${text()}`;
-        sid = null;
+        endSession();
         ctx.setState("closed");
         break;
       case 5:
@@ -728,15 +757,15 @@ export function desktopTab(ctx: TabCtx): TabHandle {
     status.textContent = "";
     wrap.append(box);
   };
-  let remember = true;
   // Kommt nach dem Verbinden kein Bild, das sagen statt eine schwarze Fläche zu zeigen.
   let gotImage = false;
   const NO_IMAGE = "Der Server sendet noch kein Bild.";
-  const watchImage = () =>
-    setTimeout(() => {
+  const watchImage = () => {
+    imageTimer = window.setTimeout(() => {
       if (!gotImage && sid) status.textContent = `${NO_IMAGE} ${c.os === "ubuntu" || c.os === "linux" ? "Ist die Sitzung gesperrt oder der Bildschirm aus? " : ""}Sonst trennen und neu verbinden; Details stehen im Protokoll (sesam.log).`;
     }, 5000);
-  const openSession = async (trust: string | null) => {
+  };
+  const openSession = async (trust: string | null, remember: boolean) => {
     const at = ctx.extra?.attach;
     if (at) {
       // Laufende Sitzung aus einem anderen Fenster: letztes Bild zeigen, dann weiter mit neuen Rechtecken.
@@ -746,7 +775,8 @@ export function desktopTab(ctx: TabCtx): TabHandle {
         canvas.style.visibility = "";
         layout();
         const im = new Image();
-        im.onload = () => g.drawImage(im, 0, 0);
+        const attempt = generation;
+        im.onload = () => { if (attempt === generation) g.drawImage(im, 0, 0); };
         im.src = s.img;
       }
       await api.desktopAttach(at.sid, feed.open());
@@ -759,54 +789,65 @@ export function desktopTab(ctx: TabCtx): TabHandle {
   };
 
   const connect = async () => {
-  let trust: string | null = null;
-  for (;;) {
-    try {
-      sid = await openSession(trust);
+    const attempt = generation;
+    let remember = true;
+    let trust: string | null = null;
+    for (;;) {
+      let id: string;
+      try {
+        id = await openSession(trust, remember);
+      } catch (e) {
+        if (attempt !== generation) return;
+        feed.close();
+        const msg = String(e);
+        const changed = msg.startsWith(CERT_CHANGED);
+        if (trust === null && (changed || msg.startsWith(CERT_UNKNOWN))) {
+          const fp = msg.slice((changed ? CERT_CHANGED : CERT_UNKNOWN).length);
+          const port = rdp ? c.rdpPort : c.vncPort;
+          const choice = await choose(
+            changed ? "Zertifikat hat sich geändert" : "Unbekanntes Zertifikat",
+            changed
+              ? `Das Zertifikat von ${c.address}:${port} ist nicht mehr dasselbe wie beim letzten Mal. Das kann ein Angriff sein. Nur fortfahren, wenn das Zertifikat auf dem Server erneuert wurde.`
+              : `${c.address}:${port} nutzt ein eigenes Zertifikat. Vergleiche den Fingerabdruck mit dem Server${rdp && (c.os === "ubuntu" || c.os === "linux") ? " (z. B. Übersicht des Setup-Scripts oder grdctl)" : ""}, bevor du ihm vertraust.`,
+            `SHA-256\n${fp.replace(/^SHA256:/, "").toLowerCase()}`,
+            changed ? "Neuem Zertifikat vertrauen" : "Vertrauen und verbinden",
+            "Nur dieses Mal verbinden",
+          );
+          if (attempt !== generation) return;
+          if (choice) {
+            trust = fp;
+            remember = choice === "ok";
+            continue;
+          }
+          status.textContent = "Verbindung abgebrochen: Zertifikat nicht bestätigt.";
+        } else {
+          const h = localNetworkHint(msg, c.address) ?? vncAuthHint(msg) ?? rejectedHint(msg, c);
+          if (h) showHint(h);
+          else status.textContent = `Keine Verbindung: ${explainRdpError(msg, c)}`;
+        }
+        ctx.setState("closed");
+        return;
+      }
+      // Die Schlussmeldung kann noch vor der Sitzungs-ID eintreffen.
+      if (attempt !== generation) return closeSession(id);
+      sid = id;
+      resizable = true;
       status.textContent = "";
       watchImage();
       ctx.setState("connected");
       if (ctx.isActive()) canvas.focus();
       syncClipboard();
       requestSize();
-    } catch (e) {
-      const msg = String(e);
-      const changed = msg.startsWith(CERT_CHANGED);
-      if (trust === null && (changed || msg.startsWith(CERT_UNKNOWN))) {
-        const fp = msg.slice((changed ? CERT_CHANGED : CERT_UNKNOWN).length);
-        const port = rdp ? c.rdpPort : c.vncPort;
-        const choice = await choose(
-          changed ? "Zertifikat hat sich geändert" : "Unbekanntes Zertifikat",
-          changed
-            ? `Das Zertifikat von ${c.address}:${port} ist nicht mehr dasselbe wie beim letzten Mal. Das kann ein Angriff sein. Nur fortfahren, wenn das Zertifikat auf dem Server erneuert wurde.`
-            : `${c.address}:${port} nutzt ein eigenes Zertifikat. Vergleiche den Fingerabdruck mit dem Server${rdp && (c.os === "ubuntu" || c.os === "linux") ? " (z. B. Übersicht des Setup-Scripts oder grdctl)" : ""}, bevor du ihm vertraust.`,
-          `SHA-256\n${fp.replace(/^SHA256:/, "").toLowerCase()}`,
-          changed ? "Neuem Zertifikat vertrauen" : "Vertrauen und verbinden",
-          "Nur dieses Mal verbinden",
-        );
-        if (choice) {
-          trust = fp;
-          remember = choice === "ok";
-          continue;
-        }
-        status.textContent = "Verbindung abgebrochen: Zertifikat nicht bestätigt.";
-      } else {
-        const h = localNetworkHint(msg, c.address) ?? vncAuthHint(msg) ?? rejectedHint(msg, c);
-        if (h) showHint(h);
-        else status.textContent = `Keine Verbindung: ${explainRdpError(msg, c)}`;
-      }
-      ctx.setState("closed");
+      break;
     }
-    break;
-  }
   };
   void connect();
 
   return {
     close,
     reconnect() {
-      if (sid) (rdp ? api.rdpClose(sid) : api.vncClose(sid)).catch(() => {});
-      sid = null;
+      if (disposed) return;
+      endSession();
       gotImage = false;
       for (const h of wrap.querySelectorAll(".conn-hint")) h.remove();
       status.textContent = "";

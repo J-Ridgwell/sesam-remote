@@ -1040,6 +1040,32 @@ enum Flow {
     Stalled,
 }
 
+/// Beim erneuten Verbinden gilt die alte Eingabe noch dem alten Bild.
+/// Auch nach dem ersten neuen Bild können solche Tasten und Klicks in der
+/// Warteschlange liegen. Steuerbefehle (z. B. Grösse, Trennen) bleiben gültig.
+enum ReconnectInput {
+    Ready,
+    WaitingForFrame,
+    Queued(usize),
+}
+
+impl ReconnectInput {
+    fn frame_sent(&mut self, rx: &UnboundedReceiver<Input>) {
+        if matches!(self, Self::WaitingForFrame) {
+            *self = Self::Queued(rx.len());
+        }
+    }
+
+    fn discard(&mut self, msg: &Input) -> bool {
+        match self {
+            Self::Ready | Self::Queued(0) => return false,
+            Self::Queued(n) => *n -= 1,
+            Self::WaitingForFrame => {}
+        }
+        matches!(msg, Input::Pointer { .. } | Input::Wheel { .. } | Input::Scancode { .. } | Input::Unicode { .. })
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run(
     mut t: Target,
@@ -1054,9 +1080,11 @@ async fn run(
 ) {
     let mut stalls = 0;
     let mut drops = 0u32;
+    let mut input = ReconnectInput::Ready;
     loop {
         let since = std::time::Instant::now();
-        let flow = active(result, framed, &mut rx, &emit, t.scale, hop.rdstls.is_some()).await;
+        let flow = active(result, framed, &mut rx, &emit, t.scale, hop.rdstls.is_some(), input).await;
+        input = ReconnectInput::WaitingForFrame;
         // Lief die Sitzung eine Weile stabil, beginnt die Zählung der Wiederverbindungen neu.
         if since.elapsed() > std::time::Duration::from_secs(60) {
             drops = 0;
@@ -1214,6 +1242,7 @@ async fn active(
     emit: &(impl Fn(Event) -> bool + Send + Sync),
     scale: u32,
     watch_grey: bool,
+    mut reconnect_input: ReconnectInput,
 ) -> Result<Flow, String> {
     let (mut reader, mut writer) = split_tokio_framed(framed);
     let size = result.desktop_size;
@@ -1291,6 +1320,9 @@ async fn active(
                     let _ = writer.write_all(&disconnect_frame()).await;
                     return Ok(Flow::Closed("Getrennt".into()));
                 };
+                if reconnect_input.discard(&msg) {
+                    continue;
+                }
                 let ops: Vec<Operation> = match msg {
                     Input::Pointer { x, y, buttons } => {
                         let mut ops = vec![Operation::MouseMove(MousePosition { x, y })];
@@ -1520,8 +1552,11 @@ async fn active(
                 .collect();
             credit = credit.saturating_sub(1);
             last_frame = std::time::Instant::now();
-            if !frame.is_empty() && !emit(Event::Frame(frame)) {
-                return Ok(Flow::Closed("Fenster geschlossen".into()));
+            if !frame.is_empty() {
+                if !emit(Event::Frame(frame)) {
+                    return Ok(Flow::Closed("Fenster geschlossen".into()));
+                }
+                reconnect_input.frame_sent(rx);
             }
         }
     }
@@ -1615,6 +1650,27 @@ mod tests {
         assert!(recover_graphics(&mut stage, 1).unwrap().is_none());
         assert!(!recover_graphics(&mut stage, 0).unwrap().unwrap().is_empty());
         assert!(recover_graphics(&mut stage, 0).unwrap().is_none());
+    }
+
+    #[test]
+    fn reconnect_discards_only_input_from_before_the_new_screen() {
+        let (tx, mut rx) = channel();
+        let click = || Input::Pointer { x: 4, y: 5, buttons: 1 };
+        let mut gate = ReconnectInput::Ready;
+        assert!(!gate.discard(&click()));
+        gate = ReconnectInput::WaitingForFrame;
+        assert!(gate.discard(&Input::Unicode { ch: 'a', down: true }));
+        assert!(gate.discard(&Input::Wheel { vertical: true, units: 1 }));
+        assert!(!gate.discard(&Input::Disconnect));
+        for msg in [click(), Input::Resize { width: 800, height: 600, scale: 100 }, Input::Scancode { code: 28, down: true }] {
+            tx.send(msg).unwrap();
+        }
+        gate.frame_sent(&rx);
+        tx.send(click()).unwrap();
+        gate.frame_sent(&rx);
+        for stale in [true, false, true, false] {
+            assert_eq!(gate.discard(&rx.try_recv().unwrap()), stale);
+        }
     }
 
     #[test]

@@ -12,6 +12,7 @@ function release(channel: Channel<ArrayBuffer>) {
 /** Nur den Bildkanal ersetzen. Die Sitzung mit ihren Eingaben läuft weiter. */
 export function desktopFeed(draw: (message: ArrayBuffer) => void) {
   let current: Channel<ArrayBuffer> | null = null;
+  let switching: { previous: Channel<ArrayBuffer>; done: Promise<void> } | undefined;
   const start = () => {
     const channel = new Channel<ArrayBuffer>((message) => {
       if (current === channel) draw(message);
@@ -19,28 +20,42 @@ export function desktopFeed(draw: (message: ArrayBuffer) => void) {
     current = channel;
     return channel;
   };
+  const close = () => {
+    if (current) release(current);
+    if (switching) release(switching.previous);
+    current = null;
+    switching = undefined;
+  };
   return {
     open() {
-      if (current) release(current);
+      close();
       return start();
     },
-    async refresh(attach: (channel: Channel<ArrayBuffer>) => Promise<void>) {
+    refresh(attach: (channel: Channel<ArrayBuffer>) => Promise<void>) {
+      // WebKit und das native Fenster können dieselbe Rückkehr zeitversetzt melden.
+      // Bis die Übernahme bestätigt ist, gibt es genau einen Rückfallkanal.
+      if (switching) return switching.done;
       const previous = current;
-      if (!previous) return;
+      if (!previous) return Promise.resolve();
       const next = start();
-      try {
-        await attach(next);
-      } catch (e) {
-        if (current === next) current = previous;
-        else release(previous);
-        release(next);
-        throw e;
-      }
-      release(previous);
+      const done = Promise.resolve().then(async () => {
+        if (current !== next) return;
+        try {
+          await attach(next);
+          if (current === next) release(previous);
+        } catch (e) {
+          if (current === next) {
+            current = previous;
+            release(next);
+          }
+          throw e;
+        } finally {
+          if (switching?.previous === previous) switching = undefined;
+        }
+      });
+      switching = { previous, done };
+      return done;
     },
-    close() {
-      if (current) release(current);
-      current = null;
-    },
+    close,
   };
 }

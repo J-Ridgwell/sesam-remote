@@ -56,3 +56,43 @@ test("Fehlgeschlagener Kanalwechsel erhält die Sitzung und öffnet geschlossene
   assert.deepEqual(pixels, [10]);
   assert.equal(callbacks.size, 0);
 });
+
+test("Gleichzeitige Meldungen beim Fortsetzen teilen einen Wechsel und denselben Rückfallkanal", async (t) => {
+  const { feed, pixels, callbacks, send } = fixture(t);
+  const old = feed.open();
+  const pending = Promise.withResolvers();
+  const first = feed.refresh(() => pending.promise);
+  await Promise.resolve();
+  const second = feed.refresh(assert.fail);
+  assert.equal(callbacks.size, 2);
+  pending.reject(new Error("offline"));
+  await Promise.all([assert.rejects(first, /offline/), assert.rejects(second, /offline/)]);
+  assert.equal(callbacks.size, 1);
+  send(old, 0, 10);
+  await feed.refresh(async (next) => send(next, 0, 20));
+  assert.deepEqual(pixels, [10, 20]);
+  assert.equal(callbacks.size, 1);
+});
+
+test("Verspätete Antwort beim Neuverbinden lässt den neuen Bildkanal unberührt", async (t) => {
+  const { feed, pixels, callbacks, send } = fixture(t);
+  feed.open();
+  const pending = Promise.withResolvers();
+  const first = feed.refresh(() => pending.promise);
+  await Promise.resolve();
+  feed.close();
+  assert.equal(callbacks.size, 0);
+  feed.open();
+  const attached = Promise.withResolvers();
+  const second = feed.refresh(async (next) => {
+    await attached.promise;
+    send(next, 0, 20);
+  });
+  pending.reject(new Error("geschlossen"));
+  await assert.rejects(first, /geschlossen/);
+  const duplicate = feed.refresh(assert.fail);
+  attached.resolve();
+  await Promise.all([second, duplicate]);
+  assert.deepEqual(pixels, [20]);
+  assert.equal(callbacks.size, 1);
+});
