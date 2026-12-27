@@ -42,12 +42,11 @@ export function desktopTouch(o: {
     const b = canvas.getBoundingClientRect();
     return [clamp(Math.floor(((X - b.left) * canvas.width) / b.width), 0, canvas.width - 1), clamp(Math.floor(((Y - b.top) * canvas.height) / b.height), 0, canvas.height - 1)];
   };
-  let queued = false;
+  let queued: number | null = null;
   const sendPos = (now = false) => {
     if (now) return o.pointer(cx, cy, buttons);
-    if (queued) return;
-    queued = true;
-    requestAnimationFrame(() => ((queued = false), o.pointer(cx, cy, buttons)));
+    if (queued !== null) return;
+    queued = requestAnimationFrame(() => ((queued = null), o.pointer(cx, cy, buttons)));
   };
   const click = (mask: number) => {
     o.pointer(cx, cy, mask);
@@ -141,7 +140,25 @@ export function desktopTouch(o: {
   type Two = { kind: "two"; t0: number; d0: number; m0: number[]; last: number[]; sub: "" | "pinch" | "scroll"; ax: number; ay: number; s0: number; tx0: number; ty0: number };
   let g: One | Two | { kind: "done" } | null = null;
   const pts = new Map<number, number[]>();
-  let lastTap = { t: 0, X: 0, Y: 0, x: 0, y: 0 };
+  let lastTap = { t: -Infinity, X: 0, Y: 0, x: 0, y: 0 };
+  // Beim Tab- oder App-Wechsel fehlt unter Umständen das Loslassen.
+  // Auch kein nachträglicher langer Druck und kein Klick beim Zurückkehren.
+  const cancelGesture = () => {
+    if (g?.kind === "one") clearTimeout(g.timer);
+    if (queued !== null) cancelAnimationFrame(queued);
+    queued = null;
+    g = null;
+    lastTap.t = -Infinity;
+    for (const id of pts.keys()) if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+    pts.clear();
+    finger = false;
+    if (buttons) {
+      buttons = 0;
+      sendPos(true);
+    }
+    cursor.classList.remove("pressed");
+    lupe.hidden = true;
+  };
   const two = () => {
     const [a, b] = [...pts.values()];
     return { mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], d: Math.hypot(a[0] - b[0], a[1] - b[1]) };
@@ -238,13 +255,14 @@ export function desktopTouch(o: {
 
   const onUp = (e: PointerEvent) => {
     if (!mine(e) || !pts.has(e.pointerId)) return;
+    if (e.type === "pointercancel") return cancelGesture();
     const now = performance.now();
     if (g?.kind === "one") {
       clearTimeout(g.timer);
       if (g.drag) {
         buttons = 0;
         sendPos(true);
-      } else if (!g.moved && now - g.t0 < TAP_MS && e.type === "pointerup") {
+      } else if (!g.moved && now - g.t0 < TAP_MS) {
         click(1);
         const [X, Y] = toClient(cx, cy);
         lastTap = { t: now, X: mode === "direct" ? e.clientX : X, Y: mode === "direct" ? e.clientY : Y, x: cx, y: cy };
@@ -252,7 +270,7 @@ export function desktopTouch(o: {
       }
       g = { kind: "done" };
     } else if (g?.kind === "two") {
-      if (!g.sub && now - g.t0 < TAP_MS && e.type === "pointerup") {
+      if (!g.sub && now - g.t0 < TAP_MS) {
         if (mode === "direct") [cx, cy] = fromClient(...(two().mid as [number, number]));
         click(2);
       }
@@ -264,8 +282,13 @@ export function desktopTouch(o: {
     drawOverlay();
   };
 
+  const events = new AbortController();
+  const { signal } = events;
   for (const t of ["pointerdown", "pointermove", "pointerup", "pointercancel"] as const)
-    wrap.addEventListener(t, t === "pointerdown" ? onDown : t === "pointermove" ? onMove : onUp, true);
+    wrap.addEventListener(t, t === "pointerdown" ? onDown : t === "pointermove" ? onMove : onUp, { capture: true, signal });
+  canvas.addEventListener("lostpointercapture", (e) => pts.has(e.pointerId) && cancelGesture(), { signal });
+  window.addEventListener("blur", cancelGesture, { signal });
+  document.addEventListener("visibilitychange", () => document.hidden && cancelGesture(), { signal });
 
   // ---------- Bildschirmtastatur: Bild so verschieben, dass der Eingabepunkt sichtbar bleibt ----------
   let bottom: number | null = null, lift = 0;
@@ -275,6 +298,21 @@ export function desktopTouch(o: {
     wrap.style.translate = lift ? `0 ${-lift}px` : "";
   };
   const kb = createKeyboard({ pane: o.pane, press: pressVia(o.send), desktop: true, avoid: (b) => ((bottom = b), shift()) });
+
+  // Beim Drehen ändern sich die angezeigte Fläche und die entfernte Auflösung
+  // unabhängig voneinander. Der nächste Tipp muss auch ohne Bewegung im Bild liegen.
+  const resize = () => {
+    cx = clamp(cx, 0, canvas.width - 1);
+    cy = clamp(cy, 0, canvas.height - 1);
+    lastTap.t = -Infinity;
+    if (!touched || !canvas.offsetWidth) return;
+    applyZoom();
+    if (bottom !== null) shift();
+  };
+  const display = new ResizeObserver(resize);
+  display.observe(canvas);
+  const pixels = new MutationObserver(resize);
+  pixels.observe(canvas, { attributes: true, attributeFilter: ["width", "height"] });
 
   // ---------- Werkzeugleiste ----------
   const modeLabel = { touchpad: "Touchpad", direct: "Direkt tippen" };
@@ -312,7 +350,16 @@ export function desktopTouch(o: {
     pickMode,
     /** Bildschirmtastatur ein/aus (für die Vollbild-Leiste). */
     keyboard: () => kb.button.click(),
-    hide: () => kb.hide(),
-    dispose: () => kb.dispose(),
+    hide() {
+      cancelGesture();
+      kb.hide();
+    },
+    dispose() {
+      events.abort();
+      display.disconnect();
+      pixels.disconnect();
+      cancelGesture();
+      kb.dispose();
+    },
   };
 }

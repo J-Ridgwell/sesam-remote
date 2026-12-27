@@ -738,6 +738,7 @@ addEventListener("sesam:phone", () => {
   phone.side = false;
   phone.details = false;
   phoneChrome();
+  markTab();
   panels();
   render();
 });

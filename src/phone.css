@@ -155,7 +155,7 @@ body.phone #details .pair > button { flex: 1 1 auto; white-space: nowrap; }
 body:not(.phone) :is(.side-switch, .settings-back) { display: none; }
 
 /* ---------- Tab-Leiste unten (iPhone): Verbindungen · Sitzungen · Einstellungen ----------
-   Ersetzt die Seite «Gruppen» und das Einstellungen-Feld; offen, solange keine Tastatur da ist. */
+   Ersetzt die Seite «Gruppen» und das Einstellungen-Feld. */
 .phone-tabs { display: none; }
 /* iOS 26: schwebende Glasleiste über dem Inhalt, aktiver Tab als helle Kapsel; Inhalt läuft darunter durch */
 body.phone { --tabbar-gap: max(8px, calc(var(--sa-b) - 12px)); --tabbar-space: calc(64px + var(--tabbar-gap) + 8px); }
@@ -173,6 +173,13 @@ body.phone:not(.kbd-open) #session { padding-bottom: var(--tabbar-space); }
 body.phone:not(.kbd-open) .list { padding-bottom: calc(var(--tabbar-space) + var(--s-3)); }
 body.phone:not(.kbd-open) #details { bottom: var(--tabbar-space); padding-bottom: var(--s-5); }
 body.phone:not(.kbd-open) .osk-bar { bottom: var(--tabbar-space); }
+/* Quer bleibt «Bibliothek» oben erreichbar. Die ganze Fläche bis zur Home-Leiste
+   gehört der Sitzung. In den Einstellungen bleibt die Navigation im Blatt. */
+@media (orientation: landscape) {
+  body.phone .phone-tabs:has([data-tab=session][aria-current=page]) { display: none; }
+  body.phone:not(.immersive) #session { --tabbar-space: var(--sa-b); }
+  body.phone #session .osk-bar { bottom: 0; }
+}
 
 /* Keine Gruppen-Seite mehr: Liste ist die Startseite, Gruppen als Filter unter der Suche */
 body.phone .sidebar, body.phone #toggle-sidebar { display: none; }

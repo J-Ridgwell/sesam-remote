@@ -367,8 +367,11 @@ export function openTab(conn: Connection, kind: Kind, fresh = false, extra?: Tab
         if (active === tab) $("session-sub").textContent = t;
         tabEl.title = `${conn.name}\n${t}`;
       },
-      isActive: () => active === tab,
+      // Die Bibliothek merkt sich den letzten Tab zum Fortsetzen. Eingaben,
+      // Dateiablagen und Zwischenablage gehören nur der sichtbaren Sitzung.
+      isActive: () => active === tab && !$("session").hidden && !document.hidden && !document.querySelector("dialog[open]"),
       setState: (s) => {
+        if (!tabs.includes(tab)) return;
         const was = tab.state;
         tab.state = s;
         tabEl.dataset.state = s;
@@ -422,7 +425,7 @@ export function openTab(conn: Connection, kind: Kind, fresh = false, extra?: Tab
       ...(isMobile ? [] : [{ value: "detach", label: detachedWindow ? "Ins Hauptfenster zurück" : "In eigenem Fenster öffnen", icon: ICON.detach, separator: true }]),
       ...(detachedWindow ? [] : [{ value: "workspace", label: "Tabs als Arbeitsbereich sichern …", icon: ICON.save }]),
       { value: "min", label: "Minimieren", icon: ICON.minimize, disabled: detachedWindow },
-      ...(tab.handle.reconnect ? [{ value: "reconnect", label: "Neu verbinden", icon: ICON.refresh, shortcut: keyLabel("Strg+R") }] : []),
+      ...(tab.handle.reconnect && tab.state === "closed" ? [{ value: "reconnect", label: "Neu verbinden", icon: ICON.refresh, shortcut: keyLabel("Strg+R") }] : []),
       { value: "close", label: "Trennen", icon: ICON.disconnect },
     ]);
     if (v === "reconnect") reconnect(tab);
@@ -497,7 +500,7 @@ const RETRY_MS = [2000, 5000, 15000];
 const retries = new WeakMap<Tab, { n: number; timer: number }>();
 
 function reconnect(tab: Tab) {
-  if (!tab.handle.reconnect || tab.state === "connected") return;
+  if (!tabs.includes(tab) || !tab.handle.reconnect || tab.state !== "closed") return;
   clearTimeout(retries.get(tab)?.timer);
   tab.ctx.extra = undefined; // Übergabe und Startbefehl gelten nur beim ersten Verbinden
   tab.ctx.setState("connecting");
@@ -532,10 +535,11 @@ addEventListener(
   "keydown",
   (e) => {
     const t = active;
-    if (!t || t.state !== "closed" || !t.handle.reconnect || document.querySelector("dialog[open]")) return;
+    if (!t || t.state !== "closed" || !t.handle.reconnect || !t.ctx.isActive()) return;
     const r = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "r";
     const enter = e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLTextAreaElement && !e.target.closest(".xterm"));
     if (!r && !enter) return;
+    if (enter && e.target instanceof Element && e.target.closest("button, a, select, [role=tab], [role=button], [contenteditable]")) return;
     e.preventDefault();
     e.stopPropagation();
     reconnect(t);
@@ -572,6 +576,7 @@ export function takeOver(token: string) {
 }
 
 export async function detachTab(tab: Tab) {
+  if (!tabs.includes(tab) || [...pending.values()].includes(tab)) return;
   const why = tab.handle.busy?.();
   if (why) return tell("Gerade nicht möglich", `${why} Bitte warten, bis sie fertig sind.`);
   const info = tab.state === "connected" ? tab.handle.handoff?.() : null;
@@ -599,17 +604,21 @@ export async function detachTab(tab: Tab) {
 
 /** Tab-Oberfläche entfernen (die Sitzung ist bereits geschlossen oder übergeben). */
 function removeTab(tab: Tab) {
-  if (inSplit(tab)) endSplit();
+  const i = tabs.indexOf(tab);
+  if (i < 0) return;
+  clearTimeout(retries.get(tab)?.timer);
+  retries.delete(tab);
+  // Eine späte Bestätigung aus dem zweiten Fenster darf nichts mehr schliessen.
+  for (const [token, t] of pending) {
+    if (t !== tab) continue;
+    pending.delete(token);
+    localStorage.removeItem(`sesam.handoff.${token}`);
+  }
   tab.ctx.pane.remove();
   tab.ctx.toolbar.remove();
   tab.tabEl.remove();
-  tabs.splice(tabs.indexOf(tab), 1);
-  if (active === tab) {
-    active = null;
-    const next = [...tabs].reverse().find((t) => !t.minimized);
-    if (next) activate(next);
-    else showLibrary();
-  }
+  tabs.splice(i, 1);
+  leavePane(tab);
   renderActiveBar();
 }
 
@@ -650,13 +659,9 @@ export const handoffDone = (token: string) => emit("sesam:handoff-done", token);
 
 /** Sitzung aus der Tab-Leiste nehmen; sie läuft weiter und kommt über «Aktive Sitzungen» zurück. */
 export function minimizeTab(tab: Tab) {
-  if (inSplit(tab)) endSplit();
+  if (!tabs.includes(tab)) return;
   tab.minimized = true;
-  if (active === tab) {
-    const next = [...tabs].reverse().find((t) => !t.minimized);
-    if (next) activate(next);
-    else showLibrary();
-  }
+  leavePane(tab);
   renderActiveBar();
 }
 
@@ -695,6 +700,23 @@ function splitWith(a: Tab, b: Tab, dir = autoDir()) {
 function endSplit() {
   split = null;
 }
+
+/** Beim Schliessen oder Minimieren bleibt der andere Teil in voller Grösse.
+ *  Eine offene Bibliothek oder der Fokus im anderen Teil bleibt erhalten. */
+function leavePane(tab: Tab) {
+  const other = split?.a === tab ? split.b : split?.b === tab ? split.a : null;
+  if (!other && active !== tab) return;
+  if (other) endSplit();
+  if (active === tab && !tabs.includes(tab)) active = null;
+  const next = other ?? [...tabs].reverse().find((t) => !t.minimized);
+  if (!next) {
+    if (!$("session").hidden) showLibrary();
+  } else if (next === active || $("session").hidden) {
+    active = next;
+    layoutPanes(next);
+  } else activate(next);
+}
+
 /** Teilung aufheben; `keep` (Standard: der aktive Teil) bleibt sichtbar, der andere läuft als Tab weiter. */
 export function unsplit(keep: Tab | null = active) {
   endSplit();
@@ -827,6 +849,7 @@ function markDropZone(dir: "right" | "down" | null) {
 }
 
 function activate(tab: Tab) {
+  if (!tabs.includes(tab)) return;
   // Ein Tab ausserhalb der Teilung ersetzt den aktiven Teil (wie Split Screen in Edge); ein Teil der Teilung wird nur aktiv.
   if (split && !inSplit(tab) && active && inSplit(active)) {
     if (split.a === active) split.a = tab;
@@ -841,6 +864,15 @@ function activate(tab: Tab) {
   tab.minimized = false;
   if (tab.group?.collapsed) (tab.group.collapsed = false), remember();
   layoutTabs();
+  layoutPanes(tab);
+  $("library").hidden = true;
+  $("session").hidden = false;
+  // Bei vielen Tabs den aktiven sichtbar halten, auch wenn die Werkzeugleiste danach breiter wird.
+  requestAnimationFrame(() => tab.tabEl.scrollIntoView({ block: "nearest", inline: "nearest" }));
+  tab.handle.onShow?.();
+}
+
+function layoutPanes(tab: Tab) {
   const panes = $("session-panes");
   panes.classList.toggle("split-right", split?.dir === "right");
   panes.classList.toggle("split-down", split?.dir === "down");
@@ -880,11 +912,6 @@ function activate(tab: Tab) {
   }
   $("session-title").textContent = tab.name || tab.ctx.conn.name;
   $("session-sub").textContent = tab.sub;
-  $("library").hidden = true;
-  $("session").hidden = false;
-  // Bei vielen Tabs den aktiven sichtbar halten, auch wenn die Werkzeugleiste danach breiter wird.
-  requestAnimationFrame(() => tab.tabEl.scrollIntoView({ block: "nearest", inline: "nearest" }));
-  tab.handle.onShow?.();
 }
 
 /** Befehlspalette: Teilung ein, aus, drehen. */
@@ -912,6 +939,7 @@ export function showLibrary() {
 export async function closeTab(tab: Tab, force = false) {
   const why = tab.handle.busy?.();
   if (why && !force && !(await ask("Sitzung trennen?", why, "Trennen"))) return;
+  if (!tabs.includes(tab)) return;
   tab.handle.close();
   removeTab(tab);
 }
