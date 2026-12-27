@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Tauri übernimmt nach der Xcode-Datei auch Info.plist für macOS.
+	     Auf iOS wie in src/i18n.ts auf Englisch zurückfallen. -->
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>de</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Sesam connects to computers on your local network for SSH, RDP, VNC, and file transfers.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Sesam shares your microphone with the remote computer when you enable it for an RDP connection.</string>
+</dict>
+</plist>
